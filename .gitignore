@@ -1,0 +1,28 @@
+#Este archivo ignora todas las carpetas y archivos de ambito privado
+.env
+.env.example
+
+#BD
+datos_almacen/
+datos_test_temp/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+#Compilados, empaquetas y logs
+target/
+dist/
+salida_exe/
+*.class
+*.log
+
+#IDE y SO
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+Thumbs.db
+desktop.ini
