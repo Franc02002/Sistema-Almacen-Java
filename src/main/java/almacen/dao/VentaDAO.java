@@ -3,6 +3,8 @@ package almacen.dao;
 import almacen.conexion.ConexionBD;
 import almacen.modelo.DetalleVenta;
 import almacen.modelo.Venta;
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -10,35 +12,27 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * DAO encargado de persistir las transacciones de Venta y sus renglones (DETALLE_VENTA)
- * en una única transacción SQL atómica (ACID: Commit / Rollback).
- * Soporta ventas al contado, cobros aprobados por QR de Mercado Pago y ventas al "FIADO",
- * descontando tanto unidades enteras como las fracciones de Kilos calculadas en productos pesables.
+ * DAO encargado de persistir las transacciones de Venta y sus renglones
+ * (DETALLE_VENTA)
+ * en una única transacción SQL atómica (ACID: Commit / Rollback), usando
+ * {@link Statement#RETURN_GENERATED_KEYS} y precisión {@link BigDecimal}.
  */
 public class VentaDAO {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(VentaDAO.class);
     private final ProductoDAO productoDAO;
 
     public VentaDAO() {
         this.productoDAO = new ProductoDAO();
     }
 
-    /**
-     * Registra una venta completa y actualiza el inventario dentro de una única transacción SQL (ACID):
-     * 1) Desactiva el auto-commit ({@code conn.setAutoCommit(false)}).
-     * 2) Inserta la cabecera del ticket en la tabla {@code VENTA} (incluyendo {@code referencia_mp} si aplica).
-     * 3) Por cada {@link DetalleVenta}, descuenta del stock la cantidad exacta (unidades o fracción en Kilos
-     *    inferida como {@code Monto / PrecioPorKilo}) e inserta el renglón en {@code DETALLE_VENTA}.
-     * 4) Si todas las operaciones tienen éxito, ejecuta {@code conn.commit()}.
-     * 5) Ante cualquier falta de stock o excepción SQL, ejecuta {@code conn.rollback()} garantizando
-     *    que no queden datos inconsistentes.
-     *
-     * @param venta Objeto Venta con sus detalles ya calculados.
-     * @return El ID de la venta generada (&gt; 0), o -1 si la transacción fue revertida (Rollback).
-     */
     public int registrarVentaTransaccional(Venta venta) {
         Connection conn = null;
         try {
@@ -53,17 +47,18 @@ public class VentaDAO {
             }
 
             String estadoPago = esFiado ? "PENDIENTE_PAGO" : "PAGADA";
-            double saldoPendiente = esFiado ? venta.getMontoTotal() : 0.0;
+            BigDecimal montoTotal = venta.getMontoTotalDecimal();
+            BigDecimal saldoPendiente = esFiado ? montoTotal : MonedaUtil.CERO_MONEDA;
             venta.setEstadoPago(estadoPago);
-            venta.setSaldoPendiente(saldoPendiente);
+            venta.setSaldoPendienteDecimal(saldoPendiente);
 
-            // 1. Insertar cabecera de la venta
+            int idVentaGenerado = -1;
             String sqlVenta = "INSERT INTO VENTA (fecha_hora, monto_total, cantidad_items, metodo_pago, "
-                            + "estado_pago, id_cliente, saldo_pendiente, referencia_mp) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
-            try (PreparedStatement psVenta = conn.prepareStatement(sqlVenta)) {
+                    + "estado_pago, id_cliente, saldo_pendiente, referencia_mp) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+            try (PreparedStatement psVenta = conn.prepareStatement(sqlVenta, Statement.RETURN_GENERATED_KEYS)) {
                 psVenta.setTimestamp(1, venta.getFechaHora());
-                psVenta.setDouble(2, venta.getMontoTotal());
+                psVenta.setDouble(2, montoTotal.doubleValue());
                 psVenta.setInt(3, venta.getCantidadItems());
                 psVenta.setString(4, venta.getMetodoPago());
                 psVenta.setString(5, estadoPago);
@@ -72,16 +67,14 @@ public class VentaDAO {
                 } else {
                     psVenta.setNull(6, Types.INTEGER);
                 }
-                psVenta.setDouble(7, saldoPendiente);
+                psVenta.setDouble(7, saldoPendiente.doubleValue());
                 psVenta.setString(8, venta.getReferenciaExternaMP() != null ? venta.getReferenciaExternaMP() : "");
                 psVenta.executeUpdate();
-            }
 
-            int idVentaGenerado = -1;
-            try (Statement stMax = conn.createStatement();
-                 ResultSet rsMax = stMax.executeQuery("SELECT MAX(id_venta) FROM VENTA")) {
-                if (rsMax.next()) {
-                    idVentaGenerado = rsMax.getInt(1);
+                try (ResultSet rsKeys = psVenta.getGeneratedKeys()) {
+                    if (rsKeys.next()) {
+                        idVentaGenerado = rsKeys.getInt(1);
+                    }
                 }
             }
 
@@ -91,18 +84,15 @@ public class VentaDAO {
                 return -1;
             }
 
-            // 2. Insertar cada renglón de detalle y descontar el stock (unidades o fracción en Kilos)
             String sqlDet = "INSERT INTO DETALLE_VENTA (id_venta, codigo_barras, descripcion_item, "
-                          + "cantidad, peso_kilos, gramos_vendidos, precio_unitario_historico, subtotal) "
-                          + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "cantidad, peso_kilos, gramos_vendidos, precio_unitario_historico, subtotal) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
             try (PreparedStatement psDet = conn.prepareStatement(sqlDet)) {
                 List<DetalleVenta> detalles = venta.getDetalles();
                 for (int i = 0; i < detalles.size(); i++) {
                     DetalleVenta d = detalles.get(i);
-
-                    // Cantidad exacta a descontar: fracción en Kilos si es pesable, o unidades si es unitario
-                    double cantidadDescontar = d.getCantidadParaDescuentoStock();
+                    BigDecimal cantidadDescontar = d.getCantidadParaDescuentoStockDecimal();
 
                     boolean stockDescontado = productoDAO.descontarStockTransaccional(
                             conn, d.getCodigoBarras(), cantidadDescontar);
@@ -116,115 +106,169 @@ public class VentaDAO {
                     psDet.setString(2, d.getCodigoBarras());
                     psDet.setString(3, d.getNombreProducto() != null ? d.getNombreProducto() : "");
                     psDet.setInt(4, d.getCantidad());
-                    psDet.setDouble(5, d.getKilosVendidos());
+                    psDet.setDouble(5, d.getKilosVendidosDecimal().doubleValue());
                     psDet.setInt(6, d.getGramosVendidos());
-                    psDet.setDouble(7, d.getPrecioUnitarioHistorico());
-                    psDet.setDouble(8, d.getSubtotal());
+                    psDet.setDouble(7, d.getPrecioUnitarioHistoricoDecimal().doubleValue());
+                    psDet.setDouble(8, d.getSubtotalDecimal().doubleValue());
                     psDet.executeUpdate();
                 }
             }
 
-            // 3. Confirmar la transacción atómica (Commit)
             conn.commit();
             conn.setAutoCommit(true);
             venta.setIdVenta(idVentaGenerado);
             return idVentaGenerado;
 
         } catch (SQLException e) {
-            System.err.println("Error en transacción de venta (ejecutando Rollback): " + e.getMessage());
+            LOGGER.error("Error en transacción de venta (ejecutando Rollback)", e);
             if (conn != null) {
                 try {
                     conn.rollback();
                     conn.setAutoCommit(true);
                 } catch (SQLException exRoll) {
-                    System.err.println("Error en rollback de venta: " + exRoll.getMessage());
+                    LOGGER.error("Error en rollback de venta", exRoll);
                 }
             }
             return -1;
         }
     }
 
-    /**
-     * Recupera los productos que conformaron una venta específica, incluyendo los kilos y gramos vendidos.
-     */
     public List<DetalleVenta> obtenerDetallesDeVenta(int idVenta) {
         List<DetalleVenta> detalles = new ArrayList<>();
         String sql = "SELECT d.id_detalle, d.id_venta, d.codigo_barras, d.descripcion_item, p.nombre, "
-                   + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
-                   + "FROM DETALLE_VENTA d "
-                   + "INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
-                   + "WHERE d.id_venta = ? ORDER BY d.id_detalle ASC";
+                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
+                + "FROM DETALLE_VENTA d "
+                + "INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
+                + "WHERE d.id_venta = ? ORDER BY d.id_detalle ASC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
                 ps.setInt(1, idVenta);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        DetalleVenta d = new DetalleVenta();
-                        d.setIdDetalle(rs.getInt("id_detalle"));
-                        d.setIdVenta(rs.getInt("id_venta"));
-                        d.setCodigoBarras(rs.getString("codigo_barras"));
-                        String descGuardada = rs.getString("descripcion_item");
-                        String nombreProd = rs.getString("nombre");
-                        if (descGuardada != null && !descGuardada.trim().isEmpty()) {
-                            d.setNombreProducto(descGuardada);
-                        } else {
-                            d.setNombreProducto(nombreProd);
-                        }
-                        d.setCantidad(rs.getInt("cantidad"));
-                        d.setKilosVendidos(rs.getDouble("peso_kilos"));
-                        d.setGramosVendidos(rs.getInt("gramos_vendidos"));
-                        d.setPrecioUnitarioHistorico(rs.getDouble("precio_unitario_historico"));
-                        d.setSubtotal(rs.getDouble("subtotal"));
-                        detalles.add(d);
+                        detalles.add(mapearDetalle(rs));
                     }
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al obtener detalles de venta: " + e.getMessage());
+            LOGGER.error("Error al obtener detalles de la venta #{}", idVenta, e);
         }
         return detalles;
     }
 
     /**
-     * Lista las últimas ventas registradas en el almacén incluyendo información de estado, cliente y referencia MP.
+     * Lista las últimas ventas aplicando {@code LIMIT ?} en SQL y cargando sus
+     * renglones en bloque
+     * (evitando lecturas completas de tabla y consultas N+1).
      */
     public List<Venta> listarUltimasVentas(int limite) {
         List<Venta> ventas = new ArrayList<>();
+        if (limite <= 0) {
+            return ventas;
+        }
         String sql = "SELECT v.id_venta, v.fecha_hora, v.monto_total, v.cantidad_items, "
-                   + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
-                   + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
-                   + "FROM VENTA v "
-                   + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
-                   + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
+                + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
+                + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
+                + "FROM VENTA v "
+                + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
+                + "ORDER BY v.fecha_hora DESC, v.id_venta DESC "
+                + "LIMIT ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
-            try (PreparedStatement ps = conn.prepareStatement(sql);
-                 ResultSet rs = ps.executeQuery()) {
-                int contador = 0;
-                while (rs.next() && contador < limite) {
-                    Venta v = new Venta();
-                    v.setIdVenta(rs.getInt("id_venta"));
-                    v.setFechaHora(rs.getTimestamp("fecha_hora"));
-                    v.setMontoTotal(rs.getDouble("monto_total"));
-                    v.setCantidadItems(rs.getInt("cantidad_items"));
-                    v.setMetodoPago(rs.getString("metodo_pago"));
-                    v.setEstadoPago(rs.getString("estado_pago"));
-                    int idCli = rs.getInt("id_cliente");
-                    if (!rs.wasNull() && idCli > 0) {
-                        v.setIdCliente(Integer.valueOf(idCli));
+            Map<Integer, Venta> mapaPorId = new HashMap<>();
+            List<Integer> ids = new ArrayList<>();
+
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, limite);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Venta v = new Venta();
+                        v.setIdVenta(rs.getInt("id_venta"));
+                        v.setFechaHora(rs.getTimestamp("fecha_hora"));
+                        v.setMontoTotalDecimal(MonedaUtil.redondearMoneda(rs.getDouble("monto_total")));
+                        v.setCantidadItems(rs.getInt("cantidad_items"));
+                        v.setMetodoPago(rs.getString("metodo_pago"));
+                        v.setEstadoPago(rs.getString("estado_pago"));
+                        int idCli = rs.getInt("id_cliente");
+                        if (!rs.wasNull() && idCli > 0) {
+                            v.setIdCliente(Integer.valueOf(idCli));
+                        }
+                        v.setNombreCliente(rs.getString("nombre_cliente"));
+                        v.setSaldoPendienteDecimal(MonedaUtil.redondearMoneda(rs.getDouble("saldo_pendiente")));
+                        v.setReferenciaExternaMP(rs.getString("referencia_mp"));
+                        ventas.add(v);
+                        Integer key = Integer.valueOf(v.getIdVenta());
+                        mapaPorId.put(key, v);
+                        ids.add(key);
                     }
-                    v.setNombreCliente(rs.getString("nombre_cliente"));
-                    v.setSaldoPendiente(rs.getDouble("saldo_pendiente"));
-                    v.setReferenciaExternaMP(rs.getString("referencia_mp"));
-                    v.setDetalles(obtenerDetallesDeVenta(v.getIdVenta()));
-                    ventas.add(v);
-                    contador = contador + 1;
                 }
             }
+
+            cargarDetallesEnLote(conn, ids, mapaPorId);
         } catch (SQLException e) {
-            System.err.println("Error al listar últimas ventas: " + e.getMessage());
+            LOGGER.error("Error al listar últimas {} ventas", Integer.valueOf(limite), e);
         }
         return ventas;
+    }
+
+    void cargarDetallesEnLote(Connection conn, List<Integer> idsVenta, Map<Integer, Venta> mapaVentas)
+            throws SQLException {
+        if (idsVenta == null || idsVenta.isEmpty()) {
+            return;
+        }
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < idsVenta.size(); i++) {
+            if (i > 0) {
+                placeholders.append(',');
+            }
+            placeholders.append('?');
+        }
+        String sql = "SELECT d.id_detalle, d.id_venta, d.codigo_barras, d.descripcion_item, p.nombre, "
+                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
+                + "FROM DETALLE_VENTA d "
+                + "INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
+                + "WHERE d.id_venta IN (" + placeholders + ") "
+                + "ORDER BY d.id_venta ASC, d.id_detalle ASC";
+
+        Map<Integer, List<DetalleVenta>> detallesAgrupados = new HashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < idsVenta.size(); i++) {
+                ps.setInt(i + 1, idsVenta.get(i).intValue());
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    DetalleVenta d = mapearDetalle(rs);
+                    detallesAgrupados
+                            .computeIfAbsent(Integer.valueOf(d.getIdVenta()), k -> new ArrayList<>())
+                            .add(d);
+                }
+            }
+        }
+
+        for (Map.Entry<Integer, Venta> entry : mapaVentas.entrySet()) {
+            Venta v = entry.getValue();
+            BigDecimal totalGuardado = v.getMontoTotalDecimal();
+            int itemsGuardados = v.getCantidadItems();
+            List<DetalleVenta> lista = detallesAgrupados.getOrDefault(entry.getKey(), new ArrayList<>());
+            v.setDetalles(lista);
+            v.setMontoTotalDecimal(totalGuardado);
+            v.setCantidadItems(itemsGuardados);
+        }
+    }
+
+    private DetalleVenta mapearDetalle(ResultSet rs) throws SQLException {
+        DetalleVenta d = new DetalleVenta();
+        d.setIdDetalle(rs.getInt("id_detalle"));
+        d.setIdVenta(rs.getInt("id_venta"));
+        d.setCodigoBarras(rs.getString("codigo_barras"));
+        String descGuardada = rs.getString("descripcion_item");
+        String nombreProd = rs.getString("nombre");
+        d.setNombreProducto((descGuardada != null && !descGuardada.trim().isEmpty()) ? descGuardada : nombreProd);
+        d.setCantidad(rs.getInt("cantidad"));
+        d.setKilosVendidosDecimal(MonedaUtil.redondearPeso(rs.getDouble("peso_kilos")));
+        d.setGramosVendidos(rs.getInt("gramos_vendidos"));
+        d.setPrecioUnitarioHistoricoDecimal(MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario_historico")));
+        d.setSubtotalDecimal(MonedaUtil.redondearMoneda(rs.getDouble("subtotal")));
+        return d;
     }
 }

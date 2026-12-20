@@ -3,6 +3,7 @@ package almacen.util;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -11,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.w3c.dom.Document;
@@ -20,12 +22,20 @@ import org.w3c.dom.NodeList;
 /**
  * Utilidad encargada de interpretar planillas de carga de stock en formato
  * Microsoft Excel nativo (.xlsx, estándar OpenXML) y valores separados por comas (.csv).
+ * Incluye protecciones de seguridad contra XXE y contra bombas de descompresión (Zip Bombs).
  */
 public class LectorPlanillaExcel {
+
+    public static final long MAX_TAMANIO_ARCHIVO_BYTES = 10L * 1024L * 1024L;        // 10 MB comprimido
+    public static final long MAX_BYTES_XML_DESCOMPRIMIDO = 25L * 1024L * 1024L;      // 25 MB descomprimido por entrada XML
+    public static final int MAX_FILAS_PLANILLA = 20_000;
 
     public List<FilaCargaStock> interpretarArchivo(File archivo) throws IOException {
         if (archivo == null || !archivo.exists()) {
             throw new IOException("El archivo seleccionado no existe.");
+        }
+        if (archivo.length() > MAX_TAMANIO_ARCHIVO_BYTES) {
+            throw new IOException("El archivo excede el tamaño máximo permitido (10 MB).");
         }
         String nombreMinuscula = archivo.getName().toLowerCase();
         if (nombreMinuscula.endsWith(".xlsx")) {
@@ -44,7 +54,9 @@ public class LectorPlanillaExcel {
 
             ZipEntry entryShared = zip.getEntry("xl/sharedStrings.xml");
             if (entryShared != null) {
-                try (InputStream isShared = zip.getInputStream(entryShared)) {
+                validarTamanioDeclaradoZipEntry(entryShared);
+                try (InputStream isShared = new InputStreamConLimite(
+                        zip.getInputStream(entryShared), MAX_BYTES_XML_DESCOMPRIMIDO)) {
                     Document docShared = parsearXmlSeguro(isShared);
                     NodeList nodosSi = docShared.getElementsByTagName("si");
                     for (int i = 0; i < nodosSi.getLength(); i++) {
@@ -63,10 +75,15 @@ public class LectorPlanillaExcel {
             if (entrySheet == null) {
                 throw new IOException("No se encontró la hoja principal (sheet1.xml) dentro del archivo .xlsx.");
             }
+            validarTamanioDeclaradoZipEntry(entrySheet);
 
-            try (InputStream isSheet = zip.getInputStream(entrySheet)) {
+            try (InputStream isSheet = new InputStreamConLimite(
+                    zip.getInputStream(entrySheet), MAX_BYTES_XML_DESCOMPRIMIDO)) {
                 Document docSheet = parsearXmlSeguro(isSheet);
                 NodeList filasXml = docSheet.getElementsByTagName("row");
+                if (filasXml.getLength() > MAX_FILAS_PLANILLA) {
+                    throw new IOException("La planilla supera el máximo permitido de " + MAX_FILAS_PLANILLA + " filas.");
+                }
                 for (int r = 0; r < filasXml.getLength(); r++) {
                     Element filaEl = (Element) filasXml.item(r);
                     int numFilaExcel = r + 1;
@@ -97,20 +114,34 @@ public class LectorPlanillaExcel {
                     }
                 }
             }
+        } catch (IOException ioEx) {
+            throw ioEx;
         } catch (Exception e) {
             throw new IOException("Error al interpretar la planilla Excel (.xlsx): " + e.getMessage(), e);
         }
         return resultado;
     }
 
+    private void validarTamanioDeclaradoZipEntry(ZipEntry entry) throws IOException {
+        long size = entry.getSize();
+        if (size > MAX_BYTES_XML_DESCOMPRIMIDO) {
+            throw new IOException("Entrada XML comprimida excede el límite de seguridad permitido (posible Zip Bomb).");
+        }
+    }
+
     private List<FilaCargaStock> leerPlanillaCsv(File archivoCsv) throws IOException {
         List<FilaCargaStock> resultado = new ArrayList<>();
         try (BufferedReader lector = new BufferedReader(
-                new InputStreamReader(new FileInputStream(archivoCsv), StandardCharsets.UTF_8))) {
+                new InputStreamReader(
+                        new InputStreamConLimite(new FileInputStream(archivoCsv), MAX_BYTES_XML_DESCOMPRIMIDO),
+                        StandardCharsets.UTF_8))) {
             String linea;
             int numLinea = 0;
             while ((linea = lector.readLine()) != null) {
                 numLinea = numLinea + 1;
+                if (numLinea > MAX_FILAS_PLANILLA) {
+                    throw new IOException("El archivo CSV supera el máximo permitido de " + MAX_FILAS_PLANILLA + " líneas.");
+                }
                 String limpia = linea.trim();
                 if (limpia.isEmpty()) {
                     continue;
@@ -158,10 +189,10 @@ public class LectorPlanillaExcel {
             return null;
         }
 
-        double cantidad = 0.0;
-        String nombre = "";
+        double cantidad;
+        String nombre;
         String categoria = "Almacén";
-        double precioOpcional = 0.0;
+        double precioOpcional;
 
         Double cantEnB = intentarParsearNumero(colB);
         Double cantEnC = intentarParsearNumero(colC);
@@ -258,8 +289,54 @@ public class LectorPlanillaExcel {
 
     private Document parsearXmlSeguro(InputStream is) throws Exception {
         DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
         DocumentBuilder builder = factory.newDocumentBuilder();
         return builder.parse(is);
+    }
+
+    /**
+     * Wrapper de {@link InputStream} que corta inmediatamente la lectura si el flujo descomprimido
+     * supera un máximo de bytes permitido, protegiendo la memoria JVM contra Zip Bombs.
+     */
+    static final class InputStreamConLimite extends FilterInputStream {
+
+        private final long limiteBytes;
+        private long bytesLeidos = 0L;
+
+        InputStreamConLimite(InputStream in, long limiteBytes) {
+            super(in);
+            this.limiteBytes = limiteBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b != -1) {
+                incrementarYValidar(1);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                incrementarYValidar(n);
+            }
+            return n;
+        }
+
+        private void incrementarYValidar(int cantidad) throws IOException {
+            bytesLeidos += cantidad;
+            if (bytesLeidos > limiteBytes) {
+                throw new IOException("El contenido descomprimido excede el límite de seguridad permitido ("
+                        + limiteBytes + " bytes).");
+            }
+        }
     }
 }

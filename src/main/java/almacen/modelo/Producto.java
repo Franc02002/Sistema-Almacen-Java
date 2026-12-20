@@ -1,61 +1,90 @@
 package almacen.modelo;
 
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
 /**
  * Clase de dominio que representa un Producto a la venta en el almacén.
  * Se identifica unívocamente por su código de barras.
  *
- * Para productos pesables (Carnicería, Fiambres, Verdulería, Panadería, Quesos,
- * Granel, etc.):
- * - {@code precioUnitario} representa el Precio por Kilo configurado en la base
- * de datos ($/Kg).
- * - {@code stockActual} y {@code stockMinimo} se expresan en Kilos con soporte
- * para fracciones
- * decimales (ej. 12.500 Kg), permitiendo descontar la fracción exacta calculada
- * en cada venta.
+ * Cuenta con bandera explícita {@code esPesable} persistida en base de datos
+ * y respalda precios y cantidades internamente con {@link BigDecimal}.
  */
 public class Producto {
 
     private String codigoBarras;
     private String nombre;
     private String categoria;
-    private double precioUnitario;
-    private double stockActual;
-    private double stockMinimo;
+    private BigDecimal precioUnitario;
+    private BigDecimal stockActual;
+    private BigDecimal stockMinimo;
+    private boolean esPesable;
     private boolean activo;
 
     public Producto() {
         this.codigoBarras = "";
         this.nombre = "";
         this.categoria = "General";
-        this.precioUnitario = 0.0;
-        this.stockActual = 0.0;
-        this.stockMinimo = 5.0;
+        this.precioUnitario = MonedaUtil.CERO_MONEDA;
+        this.stockActual = MonedaUtil.CERO_PESO;
+        this.stockMinimo = new BigDecimal("5.0000");
+        this.esPesable = false;
         this.activo = true;
     }
 
+    /**
+     * Constructor de compatibilidad que infiere el valor inicial de
+     * {@code esPesable} a partir de la categoría.
+     */
     public Producto(String codigoBarras, String nombre, String categoria,
             double precioUnitario, double stockActual, double stockMinimo, boolean activo) {
-        this.codigoBarras = codigoBarras;
-        this.nombre = nombre;
-        this.categoria = categoria;
-        this.precioUnitario = precioUnitario;
-        this.stockActual = Math.round(stockActual * 10000.0) / 10000.0;
-        this.stockMinimo = Math.round(stockMinimo * 10000.0) / 10000.0;
+        this(codigoBarras, nombre, categoria, precioUnitario, stockActual, stockMinimo,
+                inferirPesablePorCategoria(categoria), activo);
+    }
+
+    /**
+     * Constructor explícito con modalidad de venta ({@code esPesable}) definida sin
+     * ambigüedades.
+     */
+    public Producto(String codigoBarras, String nombre, String categoria,
+            double precioUnitario, double stockActual, double stockMinimo,
+            boolean esPesable, boolean activo) {
+        this(
+                codigoBarras,
+                nombre,
+                categoria,
+                MonedaUtil.redondearMoneda(precioUnitario),
+                MonedaUtil.redondearPeso(stockActual),
+                MonedaUtil.redondearPeso(stockMinimo),
+                esPesable,
+                activo);
+    }
+
+    public Producto(String codigoBarras, String nombre, String categoria,
+            BigDecimal precioUnitario, BigDecimal stockActual, BigDecimal stockMinimo,
+            boolean esPesable, boolean activo) {
+        this.codigoBarras = codigoBarras != null ? codigoBarras : "";
+        this.nombre = nombre != null ? nombre : "";
+        this.categoria = categoria != null ? categoria : "General";
+        this.precioUnitario = MonedaUtil.redondearMoneda(precioUnitario);
+        this.stockActual = MonedaUtil.redondearPeso(stockActual);
+        this.stockMinimo = MonedaUtil.redondearPeso(stockMinimo);
+        this.esPesable = esPesable;
         this.activo = activo;
     }
 
     /**
-     * Determina si el producto se comercializa al peso (por Kilo/Gramos),
-     * en cuyo caso el Punto de Venta solicita el monto en pesos ($) que abonará el
-     * cliente
-     * y calcula matemáticamente la fracción de kilos/gramos a despachar y
-     * descontar.
+     * Sugiere por defecto si una categoría suele venderse al peso (utilizado
+     * únicamente como valor
+     * inicial sugerido en la interfaz o migraciones cuando no se indicó
+     * explícitamente).
      */
-    public boolean esProductoPesable() {
-        if (this.categoria == null) {
+    public static boolean inferirPesablePorCategoria(String categoria) {
+        if (categoria == null) {
             return false;
         }
-        String catNorm = this.categoria.trim().toLowerCase();
+        String catNorm = categoria.trim().toLowerCase();
         return catNorm.contains("kilo")
                 || catNorm.contains("peso")
                 || catNorm.contains("gramo")
@@ -65,17 +94,29 @@ public class Producto {
                 || catNorm.contains("fiambrer")
                 || catNorm.contains("verdura")
                 || catNorm.contains("fruta")
-                || catNorm.contains("pan")
+                || catNorm.equals("panadería")
+                || catNorm.equals("panaderia")
+                || catNorm.equals("panes")
                 || catNorm.contains("queso")
-                || catNorm.contains("granel")
-                || catNorm.contains("snacks");
+                || catNorm.contains("granel");
     }
 
     /**
-     * Alias de compatibilidad: todos los productos pesables operan bajo precio por
-     * Kilo ($/Kg)
-     * e infieren los kilos/gramos a partir del monto en pesos ingresado.
+     * Determina si el producto se comercializa al peso ($/Kg) según su atributo
+     * explícito.
      */
+    public boolean esProductoPesable() {
+        return this.esPesable;
+    }
+
+    public boolean isEsPesable() {
+        return this.esPesable;
+    }
+
+    public void setEsPesable(boolean esPesable) {
+        this.esPesable = esPesable;
+    }
+
     public boolean esVentaPorKilo() {
         return esProductoPesable();
     }
@@ -85,19 +126,14 @@ public class Producto {
     }
 
     public boolean tieneStockBajo() {
-        return this.stockActual <= this.stockMinimo;
+        return this.stockActual.compareTo(this.stockMinimo) <= 0;
     }
 
-    /**
-     * Formatea el stock actual mostrando decimales si es un producto pesable (ej.
-     * "9.750 Kg")
-     * o un entero si es un producto por unidad (ej. "15 u.").
-     */
     public String getStockFormateado() {
         if (esProductoPesable()) {
-            return String.format("%.3f Kg", this.stockActual);
+            return String.format("%.3f Kg", this.stockActual.doubleValue());
         }
-        return String.format("%d u.", (int) Math.round(this.stockActual));
+        return String.format("%d u.", this.stockActual.setScale(0, RoundingMode.HALF_UP).intValue());
     }
 
     public String getCodigoBarras() {
@@ -105,7 +141,7 @@ public class Producto {
     }
 
     public void setCodigoBarras(String codigoBarras) {
-        this.codigoBarras = codigoBarras;
+        this.codigoBarras = codigoBarras != null ? codigoBarras : "";
     }
 
     public String getNombre() {
@@ -113,7 +149,7 @@ public class Producto {
     }
 
     public void setNombre(String nombre) {
-        this.nombre = nombre;
+        this.nombre = nombre != null ? nombre : "";
     }
 
     public String getCategoria() {
@@ -121,31 +157,55 @@ public class Producto {
     }
 
     public void setCategoria(String categoria) {
-        this.categoria = categoria;
+        this.categoria = categoria != null ? categoria : "General";
     }
 
-    public double getPrecioUnitario() {
+    public BigDecimal getPrecioUnitarioDecimal() {
         return precioUnitario;
     }
 
-    public void setPrecioUnitario(double precioUnitario) {
-        this.precioUnitario = precioUnitario;
+    public void setPrecioUnitarioDecimal(BigDecimal precioUnitario) {
+        this.precioUnitario = MonedaUtil.redondearMoneda(precioUnitario);
     }
 
-    public double getStockActual() {
+    public double getPrecioUnitario() {
+        return precioUnitario.doubleValue();
+    }
+
+    public void setPrecioUnitario(double precioUnitario) {
+        this.precioUnitario = MonedaUtil.redondearMoneda(precioUnitario);
+    }
+
+    public BigDecimal getStockActualDecimal() {
         return stockActual;
     }
 
-    public void setStockActual(double stockActual) {
-        this.stockActual = Math.round(stockActual * 10000.0) / 10000.0;
+    public void setStockActualDecimal(BigDecimal stockActual) {
+        this.stockActual = MonedaUtil.redondearPeso(stockActual);
     }
 
-    public double getStockMinimo() {
+    public double getStockActual() {
+        return stockActual.doubleValue();
+    }
+
+    public void setStockActual(double stockActual) {
+        this.stockActual = MonedaUtil.redondearPeso(stockActual);
+    }
+
+    public BigDecimal getStockMinimoDecimal() {
         return stockMinimo;
     }
 
+    public void setStockMinimoDecimal(BigDecimal stockMinimo) {
+        this.stockMinimo = MonedaUtil.redondearPeso(stockMinimo);
+    }
+
+    public double getStockMinimo() {
+        return stockMinimo.doubleValue();
+    }
+
     public void setStockMinimo(double stockMinimo) {
-        this.stockMinimo = Math.round(stockMinimo * 10000.0) / 10000.0;
+        this.stockMinimo = MonedaUtil.redondearPeso(stockMinimo);
     }
 
     public boolean isActivo() {

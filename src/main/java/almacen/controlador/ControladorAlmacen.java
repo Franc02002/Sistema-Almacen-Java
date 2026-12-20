@@ -1,5 +1,6 @@
 package almacen.controlador;
 
+import almacen.conexion.ConexionBD;
 import almacen.dao.ClienteDeudorDAO;
 import almacen.dao.MetricaDAO;
 import almacen.dao.ProductoDAO;
@@ -15,30 +16,31 @@ import almacen.modelo.Venta;
 import almacen.servicio.MercadoPagoService;
 import almacen.util.FilaCargaStock;
 import almacen.util.LectorPlanillaExcel;
+import almacen.util.MonedaUtil;
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Controlador central de la aplicación (Capa de Lógica de Negocio).
- * Coordina la interacción entre la Vista (Swing) y la capa DAO / Servicios REST:
- * <ul>
- *   <li><b>Lógica de Productos por Peso (Kilos/Gramos):</b> A partir del monto en pesos ($)
- *       que el cliente pagará por el artículo, infiere matemáticamente los kilos y gramos
- *       vendidos ({@code Monto Ingresado / Precio por Kilo}), registrándolos en el ticket
- *       y descontando la fracción exacta del inventario SQL.</li>
- *   <li><b>Reglas de Descuento en Ventas:</b> Aplica automáticamente un 8% de descuento sobre el
- *       subtotal de productos de la sección Higiene (4 o más unidades) y Galletitas (3 o más unidades).</li>
- *   <li><b>Cobros con Mercado Pago (QR Atendido):</b> Publica el carrito en el QR fijo de la caja
- *       y consulta periódicamente el estado del pago (Polling) mediante {@link MercadoPagoService}.</li>
- *   <li><b>Persistencia Transaccional (ACID):</b> Invoca a {@link VentaDAO} para guardar el ticket
- *       y descontar el stock en una única transacción SQL (Commit/Rollback).</li>
- * </ul>
+ * Opera con precisión decimal exacta ({@link BigDecimal}), modalidad explícita
+ * de productos
+ * pesables ({@code esPesable}) y transacciones atómicas en ventas, stock e
+ * importaciones Excel.
  */
 public class ControladorAlmacen {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ControladorAlmacen.class);
 
     private final ProductoDAO productoDAO;
     private final VentaDAO ventaDAO;
@@ -73,60 +75,90 @@ public class ControladorAlmacen {
         return productoDAO.buscarPorCodigoBarras(codigoBarras.trim());
     }
 
+    /**
+     * Sobrecarga de compatibilidad que infiere {@code esPesable} por categoría en
+     * altas nuevas
+     * o preserva la modalidad explícita ya configurada si se mantiene la misma
+     * categoría.
+     */
     public String guardarProducto(String codigoBarras, String nombre, String categoria,
-                                  double precioUnitario, double stockInicial, double stockMinimo) {
+            double precioUnitario, double stockInicial, double stockMinimo) {
+        String catNormalizada = (categoria == null || categoria.trim().isEmpty()) ? "Almacén" : categoria.trim();
+        Producto existente = (codigoBarras != null && !codigoBarras.trim().isEmpty())
+                ? productoDAO.buscarPorCodigoBarras(codigoBarras.trim())
+                : null;
+        boolean esPesable;
+        if (existente != null && existente.getCategoria().equalsIgnoreCase(catNormalizada)) {
+            esPesable = existente.esProductoPesable();
+        } else {
+            esPesable = Producto.inferirPesablePorCategoria(catNormalizada);
+        }
+        return guardarProducto(codigoBarras, nombre, catNormalizada, precioUnitario, stockInicial, stockMinimo,
+                esPesable);
+    }
+
+    /**
+     * Registra o actualiza un producto indicando explícitamente si se comercializa
+     * por peso ($/Kg) o por unidad.
+     */
+    public String guardarProducto(String codigoBarras, String nombre, String categoria,
+            double precioUnitario, double stockInicial, double stockMinimo,
+            boolean esPesable) {
         if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
             return "ERROR: El código de barras es obligatorio.";
         }
         if (nombre == null || nombre.trim().isEmpty()) {
             return "ERROR: El nombre del producto es obligatorio.";
         }
-        if (precioUnitario <= 0) {
+        if (Double.isNaN(precioUnitario) || Double.isInfinite(precioUnitario) || precioUnitario <= 0) {
             return "ERROR: El precio debe ser mayor a $0.00.";
         }
-        if (stockInicial < 0) {
+        if (Double.isNaN(stockInicial) || Double.isInfinite(stockInicial) || stockInicial < 0) {
             return "ERROR: El stock no puede ser negativo.";
         }
 
         String codigoLimpio = codigoBarras.trim();
+        String catLimpia = (categoria == null || categoria.trim().isEmpty()) ? "Almacén" : categoria.trim();
+        BigDecimal precioDec = MonedaUtil.redondearMoneda(precioUnitario);
+        BigDecimal stockDec = MonedaUtil.redondearPeso(stockInicial);
+        BigDecimal minDec = MonedaUtil.maximoCeroPeso(MonedaUtil.redondearPeso(stockMinimo));
+
+        if (precioDec.compareTo(BigDecimal.ZERO) <= 0) {
+            return "ERROR: El precio debe ser mayor a $0.00.";
+        }
+
         Producto existente = productoDAO.buscarPorCodigoBarras(codigoLimpio);
 
         if (existente == null) {
             Producto nuevo = new Producto(
                     codigoLimpio,
                     nombre.trim(),
-                    (categoria == null || categoria.trim().isEmpty()) ? "Almacén" : categoria.trim(),
-                    precioUnitario,
-                    stockInicial,
-                    stockMinimo < 0 ? 0 : stockMinimo,
-                    true
-            );
+                    catLimpia,
+                    precioDec,
+                    stockDec,
+                    minDec,
+                    esPesable,
+                    true);
             boolean ok = productoDAO.insertarProducto(nuevo);
             if (ok) {
                 return "OK: Producto '" + nuevo.getNombre() + "' registrado con éxito.";
-            } else {
-                return "ERROR: No se pudo guardar el producto en la base de datos.";
             }
+            return "ERROR: No se pudo guardar el producto en la base de datos.";
         } else {
             existente.setNombre(nombre.trim());
-            existente.setCategoria((categoria == null || categoria.trim().isEmpty()) ? "Almacén" : categoria.trim());
-            existente.setPrecioUnitario(precioUnitario);
-            existente.setStockActual(stockInicial);
-            existente.setStockMinimo(stockMinimo < 0 ? 0 : stockMinimo);
+            existente.setCategoria(catLimpia);
+            existente.setPrecioUnitarioDecimal(precioDec);
+            existente.setStockActualDecimal(stockDec);
+            existente.setStockMinimoDecimal(minDec);
+            existente.setEsPesable(esPesable);
             boolean ok = productoDAO.actualizarProducto(existente);
             if (ok) {
                 return "OK: Datos del producto '" + existente.getNombre() + "' actualizados correctamente.";
-            } else {
-                return "ERROR: No se pudo actualizar el producto existente.";
             }
+            return "ERROR: No se pudo actualizar el producto existente.";
         }
     }
 
-    /**
-     * Actualiza masivamente en la base de datos el precio de todos los productos de la categoría
-     * seleccionada aplicando un porcentaje de aumento o disminución, con validaciones para evitar
-     * porcentajes inválidos o precios resultantes negativos.
-     */
     public String actualizarPreciosPorCategoria(String categoria, double porcentaje, boolean aumentar) {
         if (categoria == null || categoria.trim().isEmpty()) {
             return "ERROR: Debe seleccionar una categoría válida.";
@@ -152,14 +184,19 @@ public class ControladorAlmacen {
     }
 
     // =========================================================================
-    // SECCIÓN 2: CARGA DE STOCK MANUAL Y POR PLANILLA EXCEL
+    // SECCIÓN 2: CARGA DE STOCK MANUAL Y POR PLANILLA EXCEL (TRANSACCIONAL)
     // =========================================================================
 
     public String cargarStockManual(String codigoBarras, double cantidadASumar, String observacion) {
         if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
             return "ERROR: Debe escanear o escribir un código de barras.";
         }
-        if (cantidadASumar <= 0) {
+        if (Double.isNaN(cantidadASumar) || Double.isInfinite(cantidadASumar) || cantidadASumar <= 0) {
+            return "ERROR: La cantidad de stock a sumar debe ser mayor a cero.";
+        }
+
+        BigDecimal cantDecimal = MonedaUtil.redondearPeso(cantidadASumar);
+        if (cantDecimal.compareTo(BigDecimal.ZERO) <= 0) {
             return "ERROR: La cantidad de stock a sumar debe ser mayor a cero.";
         }
 
@@ -171,15 +208,14 @@ public class ControladorAlmacen {
         String nota = (observacion == null || observacion.trim().isEmpty())
                 ? "Ingreso manual por mostrador"
                 : observacion.trim();
-        boolean exito = productoDAO.sumarStock(p.getCodigoBarras(), cantidadASumar, "MANUAL", nota);
+        boolean exito = productoDAO.sumarStock(p.getCodigoBarras(), cantDecimal.doubleValue(), "MANUAL", nota);
         if (exito) {
-            double nuevoStock = Math.round((p.getStockActual() + cantidadASumar) * 10000.0) / 10000.0;
+            BigDecimal nuevoStock = p.getStockActualDecimal().add(cantDecimal);
             String unidad = p.esProductoPesable() ? "Kg" : "u.";
             return String.format("OK: Se sumaron %.3f %s a '%s'. Stock resultante: %.3f %s.",
-                    cantidadASumar, unidad, p.getNombre(), nuevoStock, unidad);
-        } else {
-            return "ERROR: Falló la actualización del stock en la base de datos.";
+                    cantDecimal.doubleValue(), unidad, p.getNombre(), nuevoStock.doubleValue(), unidad);
         }
+        return "ERROR: Falló la actualización del stock en la base de datos.";
     }
 
     public List<FilaCargaStock> previsualizarPlanillaExcel(File archivoExcel) throws IOException {
@@ -190,9 +226,11 @@ public class ControladorAlmacen {
             Producto p = productoDAO.buscarPorCodigoBarras(fila.getCodigoBarras());
             if (p != null) {
                 fila.setNombreProducto(p.getNombre());
-                double nuevo = Math.round((p.getStockActual() + fila.getCantidadASumar()) * 1000.0) / 1000.0;
+                BigDecimal nuevo = p.getStockActualDecimal()
+                        .add(MonedaUtil.redondearPeso(fila.getCantidadASumar()))
+                        .setScale(3, RoundingMode.HALF_UP);
                 fila.setEstadoValidacion("LISTO (Stock actual: " + p.getStockFormateado()
-                        + " -> Nuevo: " + nuevo + ")");
+                        + " -> Nuevo: " + nuevo.toPlainString() + ")");
             } else {
                 if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
                         && fila.getNuevoPrecioOpcional() > 0) {
@@ -205,45 +243,100 @@ public class ControladorAlmacen {
         return filas;
     }
 
+    /**
+     * Aplica toda la planilla Excel dentro de una única transacción SQL atómica
+     * (ACID):
+     * si ocurre un fallo a mitad del lote, revierte toda la importación evitando
+     * cargas parciales
+     * o duplicación de stock al reintentar.
+     */
     public int aplicarCargaDesdeExcel(List<FilaCargaStock> filas, String nombreArchivo) {
-        int actualizados = 0;
-        for (int i = 0; i < filas.size(); i++) {
-            FilaCargaStock fila = filas.get(i);
-            Producto existente = productoDAO.buscarPorCodigoBarras(fila.getCodigoBarras());
+        if (filas == null || filas.isEmpty()) {
+            return 0;
+        }
 
-            if (existente != null) {
-                if (fila.getNuevoPrecioOpcional() > 0) {
-                    existente.setPrecioUnitario(fila.getNuevoPrecioOpcional());
-                    productoDAO.actualizarProducto(existente);
+        Connection conn = null;
+        List<String> estadosPrevios = new ArrayList<>(filas.size());
+        for (int i = 0; i < filas.size(); i++) {
+            estadosPrevios.add(filas.get(i).getEstadoValidacion());
+        }
+
+        try {
+            conn = ConexionBD.obtenerConexion();
+            conn.setAutoCommit(false);
+
+            int actualizados = 0;
+            for (int i = 0; i < filas.size(); i++) {
+                FilaCargaStock fila = filas.get(i);
+                BigDecimal cantSumar = MonedaUtil.redondearPeso(fila.getCantidadASumar());
+                if (cantSumar.compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
                 }
-                boolean ok = productoDAO.sumarStock(
-                        existente.getCodigoBarras(),
-                        fila.getCantidadASumar(),
-                        "PLANILLA_EXCEL",
-                        "Importado desde " + nombreArchivo + " (Fila " + fila.getNumeroFila() + ")"
-                );
-                if (ok) {
-                    fila.setEstadoValidacion("CARGADO (+ " + fila.getCantidadASumar() + ")");
-                    actualizados = actualizados + 1;
-                }
-            } else if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
-                    && fila.getNuevoPrecioOpcional() > 0) {
-                Producto nuevo = new Producto(
-                        fila.getCodigoBarras(),
-                        fila.getNombreProducto(),
-                        fila.getCategoria(),
-                        fila.getNuevoPrecioOpcional(),
-                        fila.getCantidadASumar(),
-                        5.0,
-                        true
-                );
-                if (productoDAO.insertarProducto(nuevo)) {
-                    fila.setEstadoValidacion("CREADO Y CARGADO (" + fila.getCantidadASumar() + ")");
-                    actualizados = actualizados + 1;
+
+                Producto existente = productoDAO.buscarPorCodigoBarrasEnConexion(conn, fila.getCodigoBarras());
+                String obs = "Importado desde " + nombreArchivo + " (Fila " + fila.getNumeroFila() + ")";
+
+                if (existente != null) {
+                    if (fila.getNuevoPrecioOpcional() > 0) {
+                        existente.setPrecioUnitarioDecimal(MonedaUtil.redondearMoneda(fila.getNuevoPrecioOpcional()));
+                        productoDAO.actualizarProductoEnConexion(conn, existente);
+                    }
+                    boolean ok = productoDAO.sumarStockEnConexion(
+                            conn,
+                            existente.getCodigoBarras(),
+                            cantSumar,
+                            "PLANILLA_EXCEL",
+                            obs);
+                    if (!ok) {
+                        throw new SQLException("No se pudo sumar stock en fila " + fila.getNumeroFila());
+                    }
+                    fila.setEstadoValidacion("CARGADO (+ " + cantSumar.stripTrailingZeros().toPlainString() + ")");
+                    actualizados++;
+                } else if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
+                        && fila.getNuevoPrecioOpcional() > 0) {
+                    String cat = (fila.getCategoria() != null && !fila.getCategoria().isEmpty())
+                            ? fila.getCategoria()
+                            : "Almacén";
+                    Producto nuevo = new Producto(
+                            fila.getCodigoBarras(),
+                            fila.getNombreProducto(),
+                            cat,
+                            MonedaUtil.redondearMoneda(fila.getNuevoPrecioOpcional()),
+                            MonedaUtil.CERO_PESO,
+                            new BigDecimal("5.0000"),
+                            Producto.inferirPesablePorCategoria(cat),
+                            true);
+                    if (!productoDAO.insertarProductoEnConexion(conn, nuevo)
+                            || !productoDAO.sumarStockEnConexion(conn, nuevo.getCodigoBarras(), cantSumar,
+                                    "PLANILLA_EXCEL", obs)) {
+                        throw new SQLException(
+                                "No se pudo crear y cargar producto nuevo en fila " + fila.getNumeroFila());
+                    }
+                    fila.setEstadoValidacion(
+                            "CREADO Y CARGADO (" + cantSumar.stripTrailingZeros().toPlainString() + ")");
+                    actualizados++;
                 }
             }
+
+            conn.commit();
+            conn.setAutoCommit(true);
+            return actualizados;
+        } catch (SQLException ex) {
+            LOGGER.error("Error transaccional al importar planilla Excel '{}' (ejecutando Rollback)", nombreArchivo,
+                    ex);
+            for (int i = 0; i < filas.size(); i++) {
+                filas.get(i).setEstadoValidacion(estadosPrevios.get(i));
+            }
+            if (conn != null) {
+                try {
+                    conn.rollback();
+                    conn.setAutoCommit(true);
+                } catch (SQLException exRoll) {
+                    LOGGER.error("Error en rollback de importación Excel", exRoll);
+                }
+            }
+            return 0;
         }
-        return actualizados;
     }
 
     // =========================================================================
@@ -258,56 +351,34 @@ public class ControladorAlmacen {
         this.ventaEnCurso = new Venta();
     }
 
-    /**
-     * Infiere y calcula matemáticamente la cantidad exacta de KILOS vendidos a partir del
-     * monto total en pesos ($) que el cliente abonará y el precio por kilo configurado en la BD:
-     * <pre>
-     *   Kilos Vendidos = Monto Ingresado ($) / Precio por Kilo ($/Kg)
-     * </pre>
-     *
-     * @param montoIngresadoPesos Monto en pesos solicitado por el cliente (ej. $2500).
-     * @param precioPorKilo       Precio por kilo configurado en la base de datos.
-     * @return Cantidad exacta de kilos con precisión de 4 decimales (0.1 gr).
-     */
     public double calcularKilosDesdeMonto(double montoIngresadoPesos, double precioPorKilo) {
         if (montoIngresadoPesos <= 0 || precioPorKilo <= 0) {
             return 0.0;
         }
-        double kilos = montoIngresadoPesos / precioPorKilo;
-        return Math.round(kilos * 10000.0) / 10000.0;
+        return MonedaUtil.calcularKilosDesdeMonto(
+                MonedaUtil.redondearMoneda(montoIngresadoPesos),
+                MonedaUtil.redondearMoneda(precioPorKilo)).doubleValue();
     }
 
-    /**
-     * Infiere y calcula matemáticamente la cantidad equivalente en GRAMOS a partir del
-     * monto total en pesos ($) que el cliente abonará y el precio por kilo configurado en la BD:
-     * <pre>
-     *   Gramos Vendidos = round((Monto Ingresado / Precio por Kilo) * 1000)
-     * </pre>
-     */
     public int calcularGramosDesdeMonto(double montoIngresadoPesos, double precioPorKilo) {
         if (montoIngresadoPesos <= 0 || precioPorKilo <= 0) {
             return 0;
         }
-        double kilosExactos = montoIngresadoPesos / precioPorKilo;
-        return (int) Math.round(kilosExactos * 1000.0);
+        return MonedaUtil.calcularGramosDesdeMonto(
+                MonedaUtil.redondearMoneda(montoIngresadoPesos),
+                MonedaUtil.redondearMoneda(precioPorKilo));
     }
 
-    /**
-     * Agrega al carrito un producto pesable (Carnicería, Fiambres, Verdulería, Panadería, etc.)
-     * recibiendo únicamente el monto en pesos ($) que el cliente pagará por ese artículo.
-     * Infiere matemáticamente los kilos y gramos vendidos ({@code Monto / PrecioPorKilo}),
-     * valida el stock disponible y registra la fracción exacta en el renglón del ticket.
-     *
-     * @param codigoBarras        Código de barras del producto pesable.
-     * @param montoIngresadoPesos Monto total en pesos ($) que el cliente abonará por el corte/artículo.
-     * @return Mensaje de confirmación ("OK: ...") o de validación ("ERROR: ...").
-     */
     public String agregarProductoPesablePorMonto(String codigoBarras, double montoIngresadoPesos) {
         if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
             return "ERROR: Código de barras inválido.";
         }
-        double montoRedondeado = Math.round(montoIngresadoPesos * 100.0) / 100.0;
-        if (montoRedondeado <= 0) {
+        if (Double.isNaN(montoIngresadoPesos) || Double.isInfinite(montoIngresadoPesos) || montoIngresadoPesos <= 0) {
+            return "ERROR: Debe ingresar un monto en pesos mayor a $0.00.";
+        }
+
+        BigDecimal montoRedondeado = MonedaUtil.redondearMoneda(montoIngresadoPesos);
+        if (montoRedondeado.compareTo(BigDecimal.ZERO) <= 0) {
             return "ERROR: Debe ingresar un monto en pesos mayor a $0.00.";
         }
 
@@ -315,61 +386,62 @@ public class ControladorAlmacen {
         if (prod == null) {
             return "ERROR: Producto no encontrado para el código [" + codigoBarras.trim() + "].";
         }
-        if (prod.getPrecioUnitario() <= 0) {
+        BigDecimal precioKg = prod.getPrecioUnitarioDecimal();
+        if (precioKg.compareTo(BigDecimal.ZERO) <= 0) {
             return "ERROR: El producto '" + prod.getNombre() + "' no tiene un precio por kilo válido.";
         }
-        if (prod.getStockActual() <= 0) {
+        if (prod.getStockActualDecimal().compareTo(BigDecimal.ZERO) <= 0) {
             return "ERROR: No hay stock disponible de '" + prod.getNombre() + "'.";
         }
 
-        // Cálculo matemático en la capa Lógica: Kilos = Monto Ingresado / Precio por Kilo
-        double kilosInferidos = calcularKilosDesdeMonto(montoRedondeado, prod.getPrecioUnitario());
-        int gramosInferidos = calcularGramosDesdeMonto(montoRedondeado, prod.getPrecioUnitario());
+        BigDecimal kilosInferidos = MonedaUtil.calcularKilosDesdeMonto(montoRedondeado, precioKg);
+        int gramosInferidos = MonedaUtil.calcularGramosDesdeMonto(montoRedondeado, precioKg);
 
-        if (kilosInferidos <= 0.0) {
+        if (kilosInferidos.compareTo(BigDecimal.ZERO) <= 0) {
             return "ERROR: El monto ingresado es demasiado bajo para el precio por kilo del producto.";
         }
 
-        // Verificar disponibilidad acumulada en el carrito actual (en Kilos)
         List<DetalleVenta> items = ventaEnCurso.getDetalles();
-        double kilosAcumuladosEnCarrito = 0.0;
+        BigDecimal kilosAcumuladosEnCarrito = MonedaUtil.CERO_PESO;
         for (int i = 0; i < items.size(); i++) {
             DetalleVenta item = items.get(i);
             if (item.getCodigoBarras().equals(prod.getCodigoBarras())) {
-                kilosAcumuladosEnCarrito += item.getCantidadParaDescuentoStock();
+                kilosAcumuladosEnCarrito = kilosAcumuladosEnCarrito.add(item.getCantidadParaDescuentoStockDecimal());
             }
         }
 
-        double totalKilosSolicitados = Math.round((kilosAcumuladosEnCarrito + kilosInferidos) * 10000.0) / 10000.0;
-        if (totalKilosSolicitados > (prod.getStockActual() + 0.0001)) {
+        BigDecimal totalKilosSolicitados = MonedaUtil.redondearPeso(kilosAcumuladosEnCarrito.add(kilosInferidos));
+        BigDecimal stockMaxTolerado = prod.getStockActualDecimal().add(MonedaUtil.TOLERANCIA_PESO);
+        if (totalKilosSolicitados.compareTo(stockMaxTolerado) > 0) {
             return String.format(
                     "ERROR: Stock insuficiente de '%s'. Solicitado: %.3f Kg (%d gr) | Disponible en almacén: %.3f Kg.",
-                    prod.getNombre(), totalKilosSolicitados, gramosInferidos, prod.getStockActual()
-            );
+                    prod.getNombre(),
+                    totalKilosSolicitados.doubleValue(),
+                    Integer.valueOf(gramosInferidos),
+                    prod.getStockActualDecimal().doubleValue());
         }
 
-        DetalleVenta renglonPesable = DetalleVenta.crearDetallePorMontoPesable(
+        DetalleVenta renglonPesable = DetalleVenta.crearDetallePorMontoPesableDecimal(
                 prod.getCodigoBarras(),
                 prod.getNombre(),
                 montoRedondeado,
-                prod.getPrecioUnitario(),
+                precioKg,
                 kilosInferidos,
-                gramosInferidos
-        );
+                gramosInferidos);
         items.add(renglonPesable);
         ventaEnCurso.recalcularTotales();
 
-        double stockRestanteVirtual = Math.max(0.0, prod.getStockActual() - totalKilosSolicitados);
+        BigDecimal stockRestanteVirtual = MonedaUtil.maximoCeroPeso(
+                prod.getStockActualDecimal().subtract(totalKilosSolicitados));
         return String.format(
                 "OK: Agregado %s -> Monto: $ %.2f | Peso inferido: %.3f Kg (%d gr) | Stock restante: %.3f Kg.",
-                prod.getNombre(), montoRedondeado, kilosInferidos, gramosInferidos, stockRestanteVirtual
-        );
+                prod.getNombre(),
+                montoRedondeado.doubleValue(),
+                kilosInferidos.doubleValue(),
+                Integer.valueOf(gramosInferidos),
+                stockRestanteVirtual.doubleValue());
     }
 
-    /**
-     * Procesa el escaneo de un producto estándar vendido por unidades y aplica automáticamente
-     * las reglas de descuento por categoría y cantidad (Higiene >= 4 u. -> 8%, Galletitas >= 3 u. -> 8%).
-     */
     public String escanearProductoEnVenta(String codigoBarras, int cantidad) {
         if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
             return "ERROR: Escanee o ingrese un código de barras válido.";
@@ -397,11 +469,12 @@ public class ControladorAlmacen {
         int cantidadYaEnCarrito = (detalleExistente != null) ? detalleExistente.getCantidad() : 0;
         int cantidadTotalSolicitada = cantidadYaEnCarrito + cantidad;
 
-        if (cantidadTotalSolicitada > prod.getStockActual()) {
+        if (BigDecimal.valueOf(cantidadTotalSolicitada).compareTo(prod.getStockActualDecimal()) > 0) {
             return String.format(
                     "ERROR: Stock insuficiente de '%s'. Disponible: %d u. (en ticket actual: %d u.).",
-                    prod.getNombre(), (int) Math.round(prod.getStockActual()), cantidadYaEnCarrito
-            );
+                    prod.getNombre(),
+                    Integer.valueOf(prod.getStockActualDecimal().setScale(0, RoundingMode.HALF_UP).intValue()),
+                    Integer.valueOf(cantidadYaEnCarrito));
         }
 
         DetalleVenta renglonActual;
@@ -415,34 +488,33 @@ public class ControladorAlmacen {
                     prod.getNombre(),
                     prod.getCategoria(),
                     cantidad,
-                    prod.getPrecioUnitario()
-            );
+                    prod.getPrecioUnitarioDecimal());
             items.add(nuevoRenglon);
             renglonActual = nuevoRenglon;
         }
 
         ventaEnCurso.recalcularTotales();
-        int stockRestanteVirtual = (int) Math.round(prod.getStockActual() - cantidadTotalSolicitada);
+        int stockRestanteVirtual = prod.getStockActualDecimal()
+                .subtract(BigDecimal.valueOf(cantidadTotalSolicitada))
+                .setScale(0, RoundingMode.HALF_UP)
+                .intValue();
         String infoDescuento = renglonActual.tieneDescuentoAplicado()
                 ? String.format(" | Descuento %.0f%% aplicado (-$%.2f)",
-                        renglonActual.getPorcentajeDescuento(), renglonActual.getMontoDescuento())
+                        Double.valueOf(renglonActual.getPorcentajeDescuento()),
+                        Double.valueOf(renglonActual.getMontoDescuento()))
                 : "";
         return "OK: Agregado " + cantidad + " x " + prod.getNombre()
-                + " ($" + String.format("%.2f", prod.getPrecioUnitario())
+                + " ($" + String.format("%.2f", Double.valueOf(prod.getPrecioUnitario()))
                 + ")" + infoDescuento + " | Stock restante luego de venta: " + stockRestanteVirtual + " u.";
     }
 
-    /**
-     * Permite modificar un renglón ya cargado en el carrito:
-     * - Si el renglón es un producto pesable, recibe el nuevo monto en pesos ($) y recalcula
-     *   matemáticamente los kilos y gramos inferidos.
-     * - Si el renglón es por unidad, actualiza la cantidad de unidades y recalcula automáticamente
-     *   el descuento promocional si corresponde.
-     */
     public String modificarRenglonVenta(int indiceFila, double nuevoMontoOCantidad) {
         List<DetalleVenta> items = ventaEnCurso.getDetalles();
         if (indiceFila < 0 || indiceFila >= items.size()) {
             return "ERROR: Seleccione una fila válida de la venta.";
+        }
+        if (Double.isNaN(nuevoMontoOCantidad) || Double.isInfinite(nuevoMontoOCantidad)) {
+            return "ERROR: Ingrese un valor numérico válido.";
         }
         if (nuevoMontoOCantidad <= 0) {
             items.remove(indiceFila);
@@ -454,29 +526,49 @@ public class ControladorAlmacen {
         Producto prod = productoDAO.buscarPorCodigoBarras(d.getCodigoBarras());
 
         if (d.esItemPorPeso()) {
-            double precioKg = prod != null ? prod.getPrecioUnitario() : d.getPrecioUnitarioHistorico();
-            double nuevoMonto = Math.round(nuevoMontoOCantidad * 100.0) / 100.0;
-            double nuevosKilos = calcularKilosDesdeMonto(nuevoMonto, precioKg);
-            int nuevosGramos = calcularGramosDesdeMonto(nuevoMonto, precioKg);
+            BigDecimal precioKg = prod != null ? prod.getPrecioUnitarioDecimal()
+                    : d.getPrecioUnitarioHistoricoDecimal();
+            BigDecimal nuevoMonto = MonedaUtil.redondearMoneda(nuevoMontoOCantidad);
+            BigDecimal nuevosKilos = MonedaUtil.calcularKilosDesdeMonto(nuevoMonto, precioKg);
+            int nuevosGramos = MonedaUtil.calcularGramosDesdeMonto(nuevoMonto, precioKg);
 
-            if (prod != null && nuevosKilos > (prod.getStockActual() + 0.0001)) {
-                return String.format("ERROR: Stock máximo disponible para '%s': %.3f Kg.",
-                        prod.getNombre(), prod.getStockActual());
+            // Sumar el peso de otros renglones del mismo producto ya cargados en el carrito
+            BigDecimal kilosOtrosRenglones = MonedaUtil.CERO_PESO;
+            for (int i = 0; i < items.size(); i++) {
+                if (i != indiceFila && items.get(i).getCodigoBarras().equals(d.getCodigoBarras())) {
+                    kilosOtrosRenglones = kilosOtrosRenglones.add(items.get(i).getCantidadParaDescuentoStockDecimal());
+                }
+            }
+            BigDecimal totalKilosProducto = MonedaUtil.redondearPeso(kilosOtrosRenglones.add(nuevosKilos));
+
+            if (prod != null
+                    && totalKilosProducto.compareTo(prod.getStockActualDecimal().add(MonedaUtil.TOLERANCIA_PESO)) > 0) {
+                BigDecimal disponibleRestante = MonedaUtil.maximoCeroPeso(
+                        prod.getStockActualDecimal().subtract(kilosOtrosRenglones));
+                return String.format("ERROR: Stock máximo disponible para este renglón de '%s': %.3f Kg.",
+                        prod.getNombre(), disponibleRestante.doubleValue());
             }
 
-            String nombreBase = prod != null ? prod.getNombre() : d.getNombreProducto();
-            d.setKilosVendidos(nuevosKilos);
+            String nombreBase = prod != null ? prod.getNombre() : extraerNombreBaseSinSufijoPeso(d.getNombreProducto());
+            d.setKilosVendidosDecimal(nuevosKilos);
             d.setGramosVendidos(nuevosGramos);
-            d.setSubtotal(nuevoMonto);
-            d.setNombreProducto(String.format("%s (%.3f Kg / %d gr)", nombreBase, nuevosKilos, nuevosGramos));
+            d.setSubtotalDecimal(nuevoMonto);
+            d.setNombreProducto(String.format("%s (%.3f Kg / %d gr)",
+                    nombreBase, nuevosKilos.doubleValue(), Integer.valueOf(nuevosGramos)));
             ventaEnCurso.recalcularTotales();
             return String.format("OK: Monto actualizado a $ %.2f -> Peso inferido: %.3f Kg (%d gr).",
-                    nuevoMonto, nuevosKilos, nuevosGramos);
+                    nuevoMonto.doubleValue(), nuevosKilos.doubleValue(), Integer.valueOf(nuevosGramos));
         } else {
             int nuevaCant = (int) Math.round(nuevoMontoOCantidad);
-            if (prod != null && nuevaCant > prod.getStockActual()) {
+            if (nuevaCant <= 0) {
+                items.remove(indiceFila);
+                ventaEnCurso.recalcularTotales();
+                return "OK: Producto retirado de la venta actual.";
+            }
+            if (prod != null && BigDecimal.valueOf(nuevaCant).compareTo(prod.getStockActualDecimal()) > 0) {
                 return String.format("ERROR: Stock máximo disponible para '%s': %d u.",
-                        prod.getNombre(), (int) Math.round(prod.getStockActual()));
+                        prod.getNombre(),
+                        Integer.valueOf(prod.getStockActualDecimal().setScale(0, RoundingMode.HALF_UP).intValue()));
             }
             if (prod != null) {
                 d.setCategoria(prod.getCategoria());
@@ -485,10 +577,22 @@ public class ControladorAlmacen {
             ventaEnCurso.recalcularTotales();
             String infoDescuento = d.tieneDescuentoAplicado()
                     ? String.format(" (Descuento %.0f%% aplicado: -$%.2f)",
-                            d.getPorcentajeDescuento(), d.getMontoDescuento())
+                            Double.valueOf(d.getPorcentajeDescuento()),
+                            Double.valueOf(d.getMontoDescuento()))
                     : "";
             return "OK: Cantidad actualizada a " + nuevaCant + " unidades." + infoDescuento;
         }
+    }
+
+    private String extraerNombreBaseSinSufijoPeso(String descripcion) {
+        if (descripcion == null) {
+            return "";
+        }
+        int idx = descripcion.lastIndexOf(" (");
+        if (idx > 0 && descripcion.endsWith(" gr)")) {
+            return descripcion.substring(0, idx);
+        }
+        return descripcion;
     }
 
     public void quitarRenglonDeVenta(int indiceFila) {
@@ -503,49 +607,29 @@ public class ControladorAlmacen {
     // SECCIÓN 4: COBROS CON MERCADO PAGO (QR ATENDIDO + POLLING) Y CIERRE SQL
     // =========================================================================
 
-    /**
-     * Genera un identificador único de referencia externa para vincular el ticket del POS
-     * con la orden publicada en el QR de Mercado Pago.
-     */
     public String generarReferenciaExternaMP() {
         String sufijo = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
         return "POS-" + System.currentTimeMillis() + "-" + sufijo;
     }
 
-    /**
-     * Publica la orden actual en el QR fijo de Mercado Pago (Instore Orders).
-     */
     public ResultadoCobroMP publicarOrdenEnQrMercadoPago(String externalReference) {
         ventaEnCurso.recalcularTotales();
         ventaEnCurso.setReferenciaExternaMP(externalReference);
         return mercadoPagoService.publicarOrdenEnQrFijo(ventaEnCurso, externalReference);
     }
 
-    /**
-     * Consulta el estado del cobro QR en Mercado Pago (ejecutado periódicamente desde el SwingWorker).
-     */
     public ResultadoCobroMP consultarEstadoCobroQrMercadoPago(String externalReference) {
         return mercadoPagoService.consultarEstadoPagoPolling(externalReference, ventaEnCurso.getMontoTotal());
     }
 
-    /**
-     * Cancela la orden activa en el QR fijo de la caja si el cajero aborta la espera.
-     */
     public void cancelarOrdenQrMercadoPago() {
         mercadoPagoService.cancelarOrdenEnQrFijo();
     }
 
-    /**
-     * Confirma una venta al contado o por Mercado Pago QR.
-     */
     public Venta confirmarYFinalizarVenta(String metodoPago) {
         return confirmarYFinalizarVenta(metodoPago, null);
     }
 
-    /**
-     * Confirma y persiste la venta actual en una única transacción SQL (Commit/Rollback) en el DAO,
-     * guardando el ticket y descontando el stock (incluyendo las fracciones calculadas de productos pesables).
-     */
     public Venta confirmarYFinalizarVenta(String metodoPago, Integer idClienteFiado) {
         if (ventaEnCurso.getDetalles().isEmpty()) {
             return null;
@@ -565,12 +649,12 @@ public class ControladorAlmacen {
             ventaEnCurso.setIdCliente(idClienteFiado);
             ventaEnCurso.setNombreCliente(cli.getNombreCompleto());
             ventaEnCurso.setEstadoPago("PENDIENTE_PAGO");
-            ventaEnCurso.setSaldoPendiente(ventaEnCurso.getMontoTotal());
+            ventaEnCurso.setSaldoPendienteDecimal(ventaEnCurso.getMontoTotalDecimal());
         } else {
             ventaEnCurso.setIdCliente(null);
             ventaEnCurso.setNombreCliente("");
             ventaEnCurso.setEstadoPago("PAGADA");
-            ventaEnCurso.setSaldoPendiente(0.0);
+            ventaEnCurso.setSaldoPendienteDecimal(MonedaUtil.CERO_MONEDA);
         }
 
         // Fijar la fecha y hora exacta en el instante real de confirmación del cobro
@@ -611,8 +695,7 @@ public class ControladorAlmacen {
                 dni != null ? dni.trim() : "",
                 telefono != null ? telefono.trim() : "",
                 direccion != null ? direccion.trim() : "",
-                true
-        );
+                true);
         int id = clienteDeudorDAO.insertarCliente(nuevo);
         if (id > 0) {
             return "OK: Cliente '" + nuevo.getNombreCompleto() + "' registrado con éxito (ID #" + id + ").";
@@ -629,7 +712,7 @@ public class ControladorAlmacen {
     }
 
     public PagoDeuda registrarPagoDeudaCliente(int idCliente, double montoEntregado,
-                                               String metodoPago, String observacion) {
+            String metodoPago, String observacion) {
         return clienteDeudorDAO.registrarPagoParcialTransaccional(idCliente, montoEntregado, metodoPago, observacion);
     }
 
@@ -675,7 +758,7 @@ public class ControladorAlmacen {
             ResumenMetricaDia candidato = desgloseSieteDias.get(i);
             if (candidato.getMontoTotal() < peorDia.getMontoTotal()) {
                 peorDia = candidato;
-            } else if (candidato.getMontoTotal() == peorDia.getMontoTotal()) {
+            } else if (Double.compare(candidato.getMontoTotal(), peorDia.getMontoTotal()) == 0) {
                 if (candidato.getUnidadesVendidas() < peorDia.getUnidadesVendidas()) {
                     peorDia = candidato;
                 }

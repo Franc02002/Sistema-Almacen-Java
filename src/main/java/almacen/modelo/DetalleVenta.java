@@ -1,17 +1,19 @@
 package almacen.modelo;
 
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+
 /**
- * Representa un renglón (ítem) dentro de una Venta.
- * Soporta tanto productos vendidos por unidad como productos pesables donde el cajero
- * ingresa el monto total en pesos ($) que el cliente pagará y la capa Lógica infiere
- * matemáticamente la cantidad exacta de kilos y gramos vendidos:
- *   {@code kilosVendidos = montoIngresado / precioPorKilo}
- *   {@code gramosVendidos = Math.round(kilosVendidos * 1000)}
- * Incluye aplicación automática de reglas de descuento promocional sobre el subtotal:
- *   - Sección Higiene con 4 unidades o más: 8% de descuento.
- *   - Sección Galletitas con 3 unidades o más: 8% de descuento.
+ * Representa un renglón (ítem) dentro de una Venta con precisión decimal exacta
+ * ({@link BigDecimal}).
+ * Soporta tanto productos vendidos por unidad (con descuentos promocionales
+ * automáticos)
+ * como productos pesables calculados por monto en pesos ($).
  */
 public class DetalleVenta {
+
+    private static final BigDecimal PORCENTAJE_DTO_PROMO = new BigDecimal("8.00");
 
     private int idDetalle;
     private int idVenta;
@@ -19,12 +21,12 @@ public class DetalleVenta {
     private String nombreProducto;
     private String categoria;
     private int cantidad;
-    private double kilosVendidos;
+    private BigDecimal kilosVendidos;
     private int gramosVendidos;
-    private double precioUnitarioHistorico;
-    private double porcentajeDescuento;
-    private double montoDescuento;
-    private double subtotal;
+    private BigDecimal precioUnitarioHistorico;
+    private BigDecimal porcentajeDescuento;
+    private BigDecimal montoDescuento;
+    private BigDecimal subtotal;
 
     public DetalleVenta() {
         this.idDetalle = 0;
@@ -33,50 +35,45 @@ public class DetalleVenta {
         this.nombreProducto = "";
         this.categoria = "";
         this.cantidad = 0;
-        this.kilosVendidos = 0.0;
+        this.kilosVendidos = MonedaUtil.CERO_PESO;
         this.gramosVendidos = 0;
-        this.precioUnitarioHistorico = 0.0;
-        this.porcentajeDescuento = 0.0;
-        this.montoDescuento = 0.0;
-        this.subtotal = 0.0;
+        this.precioUnitarioHistorico = MonedaUtil.CERO_MONEDA;
+        this.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
+        this.montoDescuento = MonedaUtil.CERO_MONEDA;
+        this.subtotal = MonedaUtil.CERO_MONEDA;
     }
 
-    /**
-     * Constructor para productos estándar vendidos por unidad.
-     */
     public DetalleVenta(String codigoBarras, String nombreProducto, int cantidad, double precioUnitarioHistorico) {
         this(codigoBarras, nombreProducto, "", cantidad, precioUnitarioHistorico);
     }
 
-    /**
-     * Constructor para productos vendidos por unidad con categoría para evaluación automática de descuentos.
-     */
-    public DetalleVenta(String codigoBarras, String nombreProducto, String categoria, int cantidad, double precioUnitarioHistorico) {
+    public DetalleVenta(String codigoBarras, String nombreProducto, String categoria, int cantidad,
+            double precioUnitarioHistorico) {
+        this(
+                codigoBarras,
+                nombreProducto,
+                categoria,
+                cantidad,
+                MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(precioUnitarioHistorico)));
+    }
+
+    public DetalleVenta(String codigoBarras, String nombreProducto, String categoria,
+            int cantidad, BigDecimal precioUnitarioHistorico) {
         this.idDetalle = 0;
         this.idVenta = 0;
-        this.codigoBarras = codigoBarras;
-        this.nombreProducto = nombreProducto;
+        this.codigoBarras = codigoBarras != null ? codigoBarras : "";
+        this.nombreProducto = nombreProducto != null ? nombreProducto : "";
         this.categoria = categoria != null ? categoria.trim() : "";
         this.cantidad = Math.max(0, cantidad);
-        this.kilosVendidos = 0.0;
+        this.kilosVendidos = MonedaUtil.CERO_PESO;
         this.gramosVendidos = 0;
-        this.precioUnitarioHistorico = Math.max(0.0, precioUnitarioHistorico);
-        this.porcentajeDescuento = 0.0;
-        this.montoDescuento = 0.0;
+        this.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(precioUnitarioHistorico);
+        this.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
+        this.montoDescuento = MonedaUtil.CERO_MONEDA;
+        this.subtotal = MonedaUtil.CERO_MONEDA;
         recalcularSubtotal();
     }
 
-    /**
-     * Fábrica para el nuevo flujo de Productos Pesables a partir del monto en pesos ($)
-     * que el cliente abona y los kilos/gramos matemáticamente inferidos por la capa Lógica.
-     *
-     * @param codigoBarras      Código del producto pesable.
-     * @param nombreBase        Nombre base del artículo.
-     * @param montoPagadoPesos  Monto exacto en pesos ($) solicitado por el cliente (ej. $2500).
-     * @param precioPorKilo     Precio por Kilo ($/Kg) configurado en la base de datos.
-     * @param kilosInferidos    Cantidad exacta de Kilos inferida (montoPagadoPesos / precioPorKilo).
-     * @param gramosInferidos   Cantidad equivalente en Gramos (redondeada al gramo).
-     */
     public static DetalleVenta crearDetallePorMontoPesable(
             String codigoBarras,
             String nombreBase,
@@ -84,24 +81,36 @@ public class DetalleVenta {
             double precioPorKilo,
             double kilosInferidos,
             int gramosInferidos) {
+        return crearDetallePorMontoPesableDecimal(
+                codigoBarras,
+                nombreBase,
+                MonedaUtil.redondearMoneda(montoPagadoPesos),
+                MonedaUtil.redondearMoneda(precioPorKilo),
+                MonedaUtil.redondearPeso(kilosInferidos),
+                gramosInferidos);
+    }
+
+    public static DetalleVenta crearDetallePorMontoPesableDecimal(
+            String codigoBarras,
+            String nombreBase,
+            BigDecimal montoPagadoPesos,
+            BigDecimal precioPorKilo,
+            BigDecimal kilosInferidos,
+            int gramosInferidos) {
         DetalleVenta d = new DetalleVenta();
-        d.codigoBarras = codigoBarras;
+        d.codigoBarras = codigoBarras != null ? codigoBarras : "";
         d.cantidad = 1;
-        d.precioUnitarioHistorico = Math.max(0.0, Math.round(precioPorKilo * 100.0) / 100.0);
-        d.kilosVendidos = Math.max(0.0, Math.round(kilosInferidos * 10000.0) / 10000.0);
+        d.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(precioPorKilo);
+        d.kilosVendidos = MonedaUtil.maximoCeroPeso(kilosInferidos);
         d.gramosVendidos = Math.max(0, gramosInferidos);
-        d.porcentajeDescuento = 0.0;
-        d.montoDescuento = 0.0;
-        d.subtotal = Math.max(0.0, Math.round(montoPagadoPesos * 100.0) / 100.0);
-        d.nombreProducto = String.format("%s (%.3f Kg / %d gr)", nombreBase, d.kilosVendidos, d.gramosVendidos);
+        d.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
+        d.montoDescuento = MonedaUtil.CERO_MONEDA;
+        d.subtotal = MonedaUtil.maximoCeroMoneda(montoPagadoPesos);
+        d.nombreProducto = String.format("%s (%.3f Kg / %d gr)",
+                nombreBase, d.kilosVendidos.doubleValue(), d.gramosVendidos);
         return d;
     }
 
-    /**
-     * Evalúa si el ítem cumple las condiciones exactas de descuento promocional:
-     * - Sección Higiene y cantidad >= 4 unidades -> 8% de descuento.
-     * - Sección Galletitas y cantidad >= 3 unidades -> 8% de descuento.
-     */
     public boolean aplicaDescuentoPromocional() {
         if (esItemPorPeso() || this.categoria == null || this.cantidad <= 0) {
             return false;
@@ -117,63 +126,69 @@ public class DetalleVenta {
     }
 
     public boolean tieneDescuentoAplicado() {
-        return this.porcentajeDescuento > 0.0 && this.montoDescuento > 0.0;
+        return this.porcentajeDescuento.compareTo(BigDecimal.ZERO) > 0
+                && this.montoDescuento.compareTo(BigDecimal.ZERO) > 0;
     }
 
-    /**
-     * Recalcula el subtotal del renglón aplicando automáticamente los descuentos por sección y cantidad,
-     * e incluyendo validaciones de seguridad para evitar precios o subtotales negativos.
-     */
     public void recalcularSubtotal() {
         if (esItemPorPeso()) {
-            this.porcentajeDescuento = 0.0;
-            this.montoDescuento = 0.0;
-            double precioSeguro = Math.max(0.0, this.precioUnitarioHistorico);
-            if (this.subtotal <= 0.0 && this.kilosVendidos > 0.0) {
-                double calc = this.kilosVendidos * precioSeguro;
-                this.subtotal = Math.max(0.0, Math.round(calc * 100.0) / 100.0);
-            } else if (this.subtotal <= 0.0 && this.gramosVendidos > 0) {
-                double calc = (this.gramosVendidos / 1000.0) * precioSeguro;
-                this.subtotal = Math.max(0.0, Math.round(calc * 100.0) / 100.0);
+            this.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
+            this.montoDescuento = MonedaUtil.CERO_MONEDA;
+            BigDecimal precioSeguro = MonedaUtil.maximoCeroMoneda(this.precioUnitarioHistorico);
+            if (this.subtotal.compareTo(BigDecimal.ZERO) <= 0 && this.kilosVendidos.compareTo(BigDecimal.ZERO) > 0) {
+                this.subtotal = MonedaUtil.maximoCeroMoneda(this.kilosVendidos.multiply(precioSeguro));
+            } else if (this.subtotal.compareTo(BigDecimal.ZERO) <= 0 && this.gramosVendidos > 0) {
+                BigDecimal kilosDeGramos = BigDecimal.valueOf(this.gramosVendidos)
+                        .divide(MonedaUtil.MIL, MonedaUtil.ESCALA_PESO_KG, RoundingMode.HALF_UP);
+                this.subtotal = MonedaUtil.maximoCeroMoneda(kilosDeGramos.multiply(precioSeguro));
             }
         } else {
-            if ((this.categoria == null || this.categoria.isEmpty()) && this.subtotal > 0.0 && this.idDetalle > 0) {
+            if ((this.categoria == null || this.categoria.isEmpty())
+                    && this.subtotal.compareTo(BigDecimal.ZERO) > 0
+                    && this.idDetalle > 0) {
                 return;
             }
             int cantSegura = Math.max(0, this.cantidad);
-            double precioSeguro = Math.max(0.0, this.precioUnitarioHistorico);
-            double subtotalBruto = cantSegura * precioSeguro;
+            BigDecimal precioSeguro = MonedaUtil.maximoCeroMoneda(this.precioUnitarioHistorico);
+            BigDecimal subtotalBruto = precioSeguro
+                    .multiply(BigDecimal.valueOf(cantSegura))
+                    .setScale(MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
 
-            if (aplicaDescuentoPromocional()) {
-                this.porcentajeDescuento = 8.0;
-            } else {
-                this.porcentajeDescuento = 0.0;
+            this.porcentajeDescuento = aplicaDescuentoPromocional()
+                    ? PORCENTAJE_DTO_PROMO
+                    : MonedaUtil.CERO_MONEDA;
+
+            BigDecimal pctSeguro = this.porcentajeDescuento;
+            if (pctSeguro.compareTo(BigDecimal.ZERO) < 0) {
+                pctSeguro = MonedaUtil.CERO_MONEDA;
+            } else if (pctSeguro.compareTo(MonedaUtil.CIEN) > 0) {
+                pctSeguro = MonedaUtil.CIEN;
             }
 
-            double pctSeguro = Math.max(0.0, Math.min(100.0, this.porcentajeDescuento));
-            this.montoDescuento = Math.round((subtotalBruto * (pctSeguro / 100.0)) * 100.0) / 100.0;
-            double subtotalNeto = Math.round((subtotalBruto - this.montoDescuento) * 100.0) / 100.0;
-            this.subtotal = Math.max(0.0, subtotalNeto);
+            this.montoDescuento = subtotalBruto
+                    .multiply(pctSeguro)
+                    .divide(MonedaUtil.CIEN, MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
+            this.subtotal = MonedaUtil.maximoCeroMoneda(subtotalBruto.subtract(this.montoDescuento));
         }
     }
 
     public boolean esItemPorPeso() {
-        return this.kilosVendidos > 0.0 || this.gramosVendidos > 0;
+        return this.kilosVendidos.compareTo(BigDecimal.ZERO) > 0 || this.gramosVendidos > 0;
     }
 
-    /**
-     * Devuelve la cantidad exacta a descontar del inventario en la base de datos:
-     * - Si es un producto pesable, devuelve la fracción exacta en Kilos ({@code kilosVendidos}).
-     * - Si es un producto por unidad, devuelve {@code cantidad}.
-     */
-    public double getCantidadParaDescuentoStock() {
-        if (this.kilosVendidos > 0.0) {
+    public BigDecimal getCantidadParaDescuentoStockDecimal() {
+        if (this.kilosVendidos.compareTo(BigDecimal.ZERO) > 0) {
             return this.kilosVendidos;
         }
         if (this.gramosVendidos > 0) {
-            return Math.round((this.gramosVendidos / 1000.0) * 10000.0) / 10000.0;
+            return BigDecimal.valueOf(this.gramosVendidos)
+                    .divide(MonedaUtil.MIL, MonedaUtil.ESCALA_PESO_KG, RoundingMode.HALF_UP);
         }
-        return this.cantidad;
+        return BigDecimal.valueOf(this.cantidad).setScale(MonedaUtil.ESCALA_PESO_KG, RoundingMode.HALF_UP);
+    }
+
+    public double getCantidadParaDescuentoStock() {
+        return getCantidadParaDescuentoStockDecimal().doubleValue();
     }
 
     public int getIdDetalle() {
@@ -197,7 +212,7 @@ public class DetalleVenta {
     }
 
     public void setCodigoBarras(String codigoBarras) {
-        this.codigoBarras = codigoBarras;
+        this.codigoBarras = codigoBarras != null ? codigoBarras : "";
     }
 
     public String getNombreProducto() {
@@ -205,7 +220,7 @@ public class DetalleVenta {
     }
 
     public void setNombreProducto(String nombreProducto) {
-        this.nombreProducto = nombreProducto;
+        this.nombreProducto = nombreProducto != null ? nombreProducto : "";
     }
 
     public String getCategoria() {
@@ -230,12 +245,20 @@ public class DetalleVenta {
         }
     }
 
-    public double getKilosVendidos() {
+    public BigDecimal getKilosVendidosDecimal() {
         return kilosVendidos;
     }
 
+    public void setKilosVendidosDecimal(BigDecimal kilosVendidos) {
+        this.kilosVendidos = MonedaUtil.maximoCeroPeso(kilosVendidos);
+    }
+
+    public double getKilosVendidos() {
+        return kilosVendidos.doubleValue();
+    }
+
     public void setKilosVendidos(double kilosVendidos) {
-        this.kilosVendidos = Math.round(kilosVendidos * 10000.0) / 10000.0;
+        this.kilosVendidos = MonedaUtil.maximoCeroPeso(MonedaUtil.redondearPeso(kilosVendidos));
     }
 
     public int getGramosVendidos() {
@@ -243,33 +266,58 @@ public class DetalleVenta {
     }
 
     public void setGramosVendidos(int gramosVendidos) {
-        this.gramosVendidos = gramosVendidos;
-        if (this.kilosVendidos <= 0.0 && gramosVendidos > 0) {
-            this.kilosVendidos = Math.round((gramosVendidos / 1000.0) * 10000.0) / 10000.0;
+        this.gramosVendidos = Math.max(0, gramosVendidos);
+        if (this.kilosVendidos.compareTo(BigDecimal.ZERO) <= 0 && this.gramosVendidos > 0) {
+            this.kilosVendidos = BigDecimal.valueOf(this.gramosVendidos)
+                    .divide(MonedaUtil.MIL, MonedaUtil.ESCALA_PESO_KG, RoundingMode.HALF_UP);
         }
     }
 
-    public double getPrecioUnitarioHistorico() {
+    public BigDecimal getPrecioUnitarioHistoricoDecimal() {
         return precioUnitarioHistorico;
     }
 
-    public void setPrecioUnitarioHistorico(double precioUnitarioHistorico) {
-        this.precioUnitarioHistorico = Math.max(0.0, precioUnitarioHistorico);
+    public void setPrecioUnitarioHistoricoDecimal(BigDecimal precioUnitarioHistorico) {
+        this.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(precioUnitarioHistorico);
     }
 
-    public double getPorcentajeDescuento() {
+    public double getPrecioUnitarioHistorico() {
+        return precioUnitarioHistorico.doubleValue();
+    }
+
+    public void setPrecioUnitarioHistorico(double precioUnitarioHistorico) {
+        this.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(precioUnitarioHistorico));
+    }
+
+    public BigDecimal getPorcentajeDescuentoDecimal() {
         return porcentajeDescuento;
     }
 
-    public double getMontoDescuento() {
+    public double getPorcentajeDescuento() {
+        return porcentajeDescuento.doubleValue();
+    }
+
+    public BigDecimal getMontoDescuentoDecimal() {
         return montoDescuento;
     }
 
-    public double getSubtotal() {
+    public double getMontoDescuento() {
+        return montoDescuento.doubleValue();
+    }
+
+    public BigDecimal getSubtotalDecimal() {
         return subtotal;
     }
 
+    public void setSubtotalDecimal(BigDecimal subtotal) {
+        this.subtotal = MonedaUtil.maximoCeroMoneda(subtotal);
+    }
+
+    public double getSubtotal() {
+        return subtotal.doubleValue();
+    }
+
     public void setSubtotal(double subtotal) {
-        this.subtotal = Math.max(0.0, Math.round(subtotal * 100.0) / 100.0);
+        this.subtotal = MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(subtotal));
     }
 }
