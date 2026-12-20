@@ -10,7 +10,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -209,6 +211,107 @@ public class VentaDAO {
             LOGGER.error("Error al listar últimas {} ventas", Integer.valueOf(limite), e);
         }
         return ventas;
+    }
+
+    /**
+     * Recupera TODOS los tickets emitidos en una fecha específica (sin recorte de LIMIT),
+     * usando el intervalo exacto {@code [fecha 00:00:00, fecha+1 00:00:00)} y cargando sus detalles en lote.
+     */
+    public List<Venta> listarVentasPorFecha(LocalDate fecha) {
+        List<Venta> ventas = new ArrayList<>();
+        if (fecha == null) {
+            return ventas;
+        }
+        Timestamp inicio = Timestamp.valueOf(fecha.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(fecha.plusDays(1).atStartOfDay());
+
+        String sql = "SELECT v.id_venta, v.fecha_hora, v.monto_total, v.cantidad_items, "
+                   + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
+                   + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
+                   + "FROM VENTA v "
+                   + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
+                   + "WHERE v.fecha_hora >= ? AND v.fecha_hora < ? "
+                   + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            Map<Integer, Venta> mapaPorId = new HashMap<>();
+            List<Integer> ids = new ArrayList<>();
+
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setTimestamp(1, inicio);
+                ps.setTimestamp(2, finExclusivo);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Venta v = mapearCabeceraVenta(rs);
+                        ventas.add(v);
+                        Integer key = Integer.valueOf(v.getIdVenta());
+                        mapaPorId.put(key, v);
+                        ids.add(key);
+                    }
+                }
+            }
+            cargarDetallesEnLote(conn, ids, mapaPorId);
+        } catch (SQLException e) {
+            LOGGER.error("Error al listar ventas de la fecha {}", fecha, e);
+        }
+        return ventas;
+    }
+
+    /**
+     * Lista el historial completo de compras asociadas a un cliente (pendientes y ya saldadas).
+     */
+    public List<Venta> listarHistorialVentasPorCliente(int idCliente) {
+        List<Venta> ventas = new ArrayList<>();
+        if (idCliente <= 0) {
+            return ventas;
+        }
+        String sql = "SELECT v.id_venta, v.fecha_hora, v.monto_total, v.cantidad_items, "
+                   + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
+                   + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
+                   + "FROM VENTA v "
+                   + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
+                   + "WHERE v.id_cliente = ? "
+                   + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            Map<Integer, Venta> mapaPorId = new HashMap<>();
+            List<Integer> ids = new ArrayList<>();
+
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, idCliente);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        Venta v = mapearCabeceraVenta(rs);
+                        ventas.add(v);
+                        Integer key = Integer.valueOf(v.getIdVenta());
+                        mapaPorId.put(key, v);
+                        ids.add(key);
+                    }
+                }
+            }
+            cargarDetallesEnLote(conn, ids, mapaPorId);
+        } catch (SQLException e) {
+            LOGGER.error("Error al listar historial de ventas del cliente #{}", Integer.valueOf(idCliente), e);
+        }
+        return ventas;
+    }
+
+    private Venta mapearCabeceraVenta(ResultSet rs) throws SQLException {
+        Venta v = new Venta();
+        v.setIdVenta(rs.getInt("id_venta"));
+        v.setFechaHora(rs.getTimestamp("fecha_hora"));
+        v.setMontoTotalDecimal(MonedaUtil.redondearMoneda(rs.getDouble("monto_total")));
+        v.setCantidadItems(rs.getInt("cantidad_items"));
+        v.setMetodoPago(rs.getString("metodo_pago"));
+        v.setEstadoPago(rs.getString("estado_pago"));
+        int idCli = rs.getInt("id_cliente");
+        if (!rs.wasNull() && idCli > 0) {
+            v.setIdCliente(Integer.valueOf(idCli));
+        }
+        v.setNombreCliente(rs.getString("nombre_cliente"));
+        v.setSaldoPendienteDecimal(MonedaUtil.redondearMoneda(rs.getDouble("saldo_pendiente")));
+        v.setReferenciaExternaMP(rs.getString("referencia_mp"));
+        return v;
     }
 
     void cargarDetallesEnLote(Connection conn, List<Integer> idsVenta, Map<Integer, Venta> mapaVentas)

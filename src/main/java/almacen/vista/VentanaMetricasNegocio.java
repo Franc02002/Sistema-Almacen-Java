@@ -5,12 +5,11 @@ import almacen.modelo.ResumenMetricaDia;
 import almacen.modelo.ResumenProductoVenta;
 import java.awt.BorderLayout;
 import java.awt.Color;
-import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.GridLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
@@ -18,28 +17,49 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JTabbedPane;
 import javax.swing.JTable;
 import javax.swing.SwingConstants;
 import javax.swing.table.DefaultTableModel;
 
 /**
- * Vista para "Obtener Métricas de Negocio" integrada en el CardLayout.
+ * Vista de "Métricas y Reportes de Negocio" con períodos explícitos de inicio y cierre,
+ * rankings de Productos Más Vendidos y Menos Vendidos, y selectores elásticos adaptados
+ * para pantallas de notebooks de 14 pulgadas.
  */
 public class VentanaMetricasNegocio extends JPanel {
 
+    private static final DateTimeFormatter FMT_FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter FMT_FECHA_HORA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
     private final ControladorAlmacen controlador;
     private final VentanaMenuPrincipal navegador;
+
     private JLabel lblMontoDiario;
+    private JLabel lblPeriodoDiario;
     private JLabel lblMontoSemanal;
+    private JLabel lblPeriodoSemanal;
     private JLabel lblMontoMensual;
+    private JLabel lblPeriodoMensual;
     private JLabel lblMontoFiadoPendiente;
+    private JLabel lblPeriodoFiado;
+
+    private JComboBox<String> cmbPeriodoRanking;
+    private JLabel lblDetallePeriodoRanking;
+    private JTable tablaMasVendidos;
+    private DefaultTableModel modeloMasVendidos;
     private JTable tablaMenosVendidos;
     private DefaultTableModel modeloMenosVendidos;
+
     private JComboBox<String> cmbSemanasExistentes;
+    private JLabel lblRangoExactoSemana;
     private List<LocalDate> listaLunesSemanas;
     private JTable tablaSemana;
     private DefaultTableModel modeloSemana;
+    private JLabel lblResultadoDiaMasVendido;
     private JLabel lblResultadoDiaMenosVendido;
+
+    private boolean actualizandoCombos = false;
 
     public VentanaMetricasNegocio(ControladorAlmacen controlador, VentanaMenuPrincipal navegador) {
         this.controlador = controlador;
@@ -51,25 +71,22 @@ public class VentanaMetricasNegocio extends JPanel {
 
     private void configurarPanel() {
         setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        setLayout(new BorderLayout(12, 12));
+        setLayout(new BorderLayout(8, 8));
     }
 
     private void inicializarComponentes() {
         JPanel panelNorte = new JPanel(new BorderLayout());
         panelNorte.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelNorte.setBorder(BorderFactory.createEmptyBorder(10, 16, 4, 16));
+        panelNorte.setBorder(BorderFactory.createEmptyBorder(8, 12, 2, 12));
 
-        JButton btnRefrescar = new JButton("Recalcular Métricas Ahora");
+        JButton btnRefrescar = new JButton("Recalcular Métricas");
         btnRefrescar.setFont(EstiloUI.FUENTE_ETIQUETA);
 
         JPanel banner = EstiloUI.crearBarraEncabezadoSeccion(
-                "MÉTRICAS E INDICADORES DE NEGOCIO DEL ALMACÉN",
-                new ActionListener() {
-                    @Override
-                    public void actionPerformed(ActionEvent e) {
-                        if (navegador != null) {
-                            navegador.volverAtras();
-                        }
+                "MÉTRICAS Y REPORTES DE NEGOCIO",
+                e -> {
+                    if (navegador != null) {
+                        navegador.volverAtras();
                     }
                 },
                 btnRefrescar
@@ -77,38 +94,101 @@ public class VentanaMetricasNegocio extends JPanel {
         panelNorte.add(banner, BorderLayout.CENTER);
         add(panelNorte, BorderLayout.NORTH);
 
-        JPanel panelPrincipal = new JPanel(new BorderLayout(14, 14));
+        JPanel panelPrincipal = new JPanel(new BorderLayout(10, 10));
         panelPrincipal.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelPrincipal.setBorder(BorderFactory.createEmptyBorder(4, 16, 16, 16));
+        panelPrincipal.setBorder(BorderFactory.createEmptyBorder(2, 12, 12, 12));
 
-        JPanel panelTarjetas = new JPanel(new GridLayout(1, 4, 14, 0));
+        // 1. TARJETAS KPI CON FECHA Y HORA EXPLÍCITA DE INICIO Y CIERRE DE CADA CONTEO
+        JPanel panelTarjetas = new JPanel(new GridLayout(1, 4, 10, 0));
         panelTarjetas.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
         lblMontoDiario = new JLabel("$ 0.00", SwingConstants.CENTER);
-        lblMontoSemanal = new JLabel("$ 0.00", SwingConstants.CENTER);
-        lblMontoMensual = new JLabel("$ 0.00", SwingConstants.CENTER);
-        lblMontoFiadoPendiente = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblPeriodoDiario = new JLabel("—", SwingConstants.CENTER);
 
-        panelTarjetas.add(crearTarjetaKPI("MONTO DIARIO (HOY)", lblMontoDiario, new Color(25, 118, 210)));
-        panelTarjetas.add(crearTarjetaKPI("MONTO SEMANAL (7 DÍAS)", lblMontoSemanal, new Color(46, 125, 50)));
-        panelTarjetas.add(crearTarjetaKPI("MONTO MENSUAL (MES)", lblMontoMensual, new Color(106, 27, 154)));
-        panelTarjetas.add(crearTarjetaKPI("FIADO PENDIENTE DE COBRO", lblMontoFiadoPendiente, new Color(198, 40, 40)));
+        lblMontoSemanal = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblPeriodoSemanal = new JLabel("—", SwingConstants.CENTER);
+
+        lblMontoMensual = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblPeriodoMensual = new JLabel("—", SwingConstants.CENTER);
+
+        lblMontoFiadoPendiente = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblPeriodoFiado = new JLabel("—", SwingConstants.CENTER);
+
+        panelTarjetas.add(crearTarjetaKPI(
+                "RECAUDACIÓN DIARIA (HOY)", lblMontoDiario, lblPeriodoDiario, new Color(25, 118, 210)));
+        panelTarjetas.add(crearTarjetaKPI(
+                "SEMANAL (LUN–DOM)", lblMontoSemanal, lblPeriodoSemanal, new Color(46, 125, 50)));
+        panelTarjetas.add(crearTarjetaKPI(
+                "MENSUAL (MES ACTUAL)", lblMontoMensual, lblPeriodoMensual, new Color(106, 27, 154)));
+        panelTarjetas.add(crearTarjetaKPI(
+                "FIADO PENDIENTE", lblMontoFiadoPendiente, lblPeriodoFiado, new Color(198, 40, 40)));
 
         panelPrincipal.add(panelTarjetas, BorderLayout.NORTH);
 
-        JPanel panelTablas = new JPanel(new GridLayout(1, 2, 16, 0));
+        // 2. PANELES CENTRALES: Izquierda (Rankings Más y Menos Vendidos) | Derecha (Desglose Semanal)
+        JPanel panelTablas = new JPanel(new GridLayout(1, 2, 12, 0));
         panelTablas.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
-        JPanel panelIzq = new JPanel(new BorderLayout(8, 8));
+        // ================= PANEL IZQUIERDO: RANKING MÁS VENDIDOS Y MENOS VENDIDOS =================
+        JPanel panelIzq = new JPanel(new BorderLayout(6, 6));
         panelIzq.setBackground(Color.WHITE);
-        panelIzq.setBorder(BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_ADVERTENCIA, 2),
-                " Ranking de Productos Menos Vendidos (De menor a mayor rotación) "));
+        panelIzq.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createTitledBorder(
+                        BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_ADVERTENCIA, 2),
+                        " Ranking de Rotación de Productos (Más y Menos Vendidos) "),
+                BorderFactory.createEmptyBorder(4, 8, 8, 8)
+        ));
 
-        String[] colsProd = new String[] {
-            "Código", "Producto", "Stock Actual", "Ventas Reg.", "Total Generado ($)"
+        JPanel panelFiltroRanking = new JPanel(new BorderLayout(0, 4));
+        panelFiltroRanking.setBackground(new Color(248, 250, 253));
+        panelFiltroRanking.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(210, 220, 232), 1),
+                BorderFactory.createEmptyBorder(6, 8, 6, 8)
+        ));
+
+        JPanel filaComboRanking = new JPanel(new BorderLayout(8, 0));
+        filaComboRanking.setOpaque(false);
+        JLabel lblPerRank = new JLabel("Período del Ranking:");
+        lblPerRank.setFont(EstiloUI.FUENTE_ETIQUETA);
+        cmbPeriodoRanking = new JComboBox<>(new String[] {
+            "Mes Actual",
+            "Semana Seleccionada (Lun a Dom)",
+            "Hoy (Día Actual)",
+            "Histórico Completo"
+        });
+        cmbPeriodoRanking.setFont(new Font("SansSerif", Font.BOLD, 13));
+        filaComboRanking.add(lblPerRank, BorderLayout.WEST);
+        filaComboRanking.add(cmbPeriodoRanking, BorderLayout.CENTER);
+
+        lblDetallePeriodoRanking = new JLabel("Conteo: —");
+        lblDetallePeriodoRanking.setFont(new Font("SansSerif", Font.BOLD, 12));
+        lblDetallePeriodoRanking.setForeground(new Color(25, 118, 210));
+
+        panelFiltroRanking.add(filaComboRanking, BorderLayout.NORTH);
+        panelFiltroRanking.add(lblDetallePeriodoRanking, BorderLayout.SOUTH);
+        panelIzq.add(panelFiltroRanking, BorderLayout.NORTH);
+
+        JTabbedPane tabsRanking = new JTabbedPane();
+        tabsRanking.setFont(new Font("SansSerif", Font.BOLD, 13));
+
+        String[] colsMas = new String[] {
+            "#", "Producto", "Rubro", "Ventas", "Total ($)"
         };
-        modeloMenosVendidos = new DefaultTableModel(colsProd, 0) {
+        modeloMasVendidos = new DefaultTableModel(colsMas, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        tablaMasVendidos = new JTable(modeloMasVendidos);
+        EstiloUI.configurarTabla(tablaMasVendidos);
+        tablaMasVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
+        tablaMasVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
+
+        String[] colsMenos = new String[] {
+            "#", "Producto", "Stock Actual", "Ventas", "Total ($)"
+        };
+        modeloMenosVendidos = new DefaultTableModel(colsMenos, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
                 return false;
@@ -116,28 +196,49 @@ public class VentanaMetricasNegocio extends JPanel {
         };
         tablaMenosVendidos = new JTable(modeloMenosVendidos);
         EstiloUI.configurarTabla(tablaMenosVendidos);
-        panelIzq.add(new JScrollPane(tablaMenosVendidos), BorderLayout.CENTER);
+        tablaMenosVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
+        tablaMenosVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
 
-        JPanel panelDer = new JPanel(new BorderLayout(8, 8));
+        tabsRanking.addTab("Más Vendidos (Top)", new JScrollPane(tablaMasVendidos));
+        tabsRanking.addTab("Menos Vendidos (Baja Rotación)", new JScrollPane(tablaMenosVendidos));
+        panelIzq.add(tabsRanking, BorderLayout.CENTER);
+
+        // ================= PANEL DERECHO: ANÁLISIS SEMANAL CON RANGO EXACTO =================
+        JPanel panelDer = new JPanel(new BorderLayout(6, 6));
         panelDer.setBackground(Color.WHITE);
-        panelDer.setBorder(BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
-                " Análisis de Semana Existente: Día de la Semana Menos Vendido "));
+        panelDer.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createTitledBorder(
+                        BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
+                        " Desglose Diario por Semana Calendario (Lunes a Domingo) "),
+                BorderFactory.createEmptyBorder(4, 8, 8, 8)
+        ));
 
-        JPanel panelSelectorSemana = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 6));
+        JPanel panelCabeceraSemana = new JPanel(new BorderLayout(0, 4));
+        panelCabeceraSemana.setBackground(new Color(248, 250, 253));
+        panelCabeceraSemana.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(210, 220, 232), 1),
+                BorderFactory.createEmptyBorder(6, 8, 6, 8)
+        ));
+
+        JPanel panelSelectorSemana = new JPanel(new BorderLayout(8, 0));
         panelSelectorSemana.setOpaque(false);
-        panelSelectorSemana.add(new JLabel("Semana a analizar:"));
+        JLabel lblSem = new JLabel("Semana:");
+        lblSem.setFont(EstiloUI.FUENTE_ETIQUETA);
         cmbSemanasExistentes = new JComboBox<>();
-        cmbSemanasExistentes.setFont(EstiloUI.FUENTE_SUBTITULO);
-        JButton btnAnalizarSemana = new JButton("Analizar Semana");
-        btnAnalizarSemana.setFont(EstiloUI.FUENTE_ETIQUETA);
-        panelSelectorSemana.add(cmbSemanasExistentes);
-        panelSelectorSemana.add(btnAnalizarSemana);
+        cmbSemanasExistentes.setFont(new Font("SansSerif", Font.BOLD, 13));
+        panelSelectorSemana.add(lblSem, BorderLayout.WEST);
+        panelSelectorSemana.add(cmbSemanasExistentes, BorderLayout.CENTER);
 
-        panelDer.add(panelSelectorSemana, BorderLayout.NORTH);
+        lblRangoExactoSemana = new JLabel("Período exacto: —");
+        lblRangoExactoSemana.setFont(new Font("SansSerif", Font.BOLD, 12));
+        lblRangoExactoSemana.setForeground(new Color(25, 118, 210));
+
+        panelCabeceraSemana.add(panelSelectorSemana, BorderLayout.NORTH);
+        panelCabeceraSemana.add(lblRangoExactoSemana, BorderLayout.SOUTH);
+        panelDer.add(panelCabeceraSemana, BorderLayout.NORTH);
 
         String[] colsSem = new String[] {
-            "Día de la Semana", "Fecha", "Tickets Emitidos", "Ítems Vendidos", "Monto Total del Día ($)"
+            "Día", "Fecha", "Tickets", "Ítems", "Recaudado ($)"
         };
         modeloSemana = new DefaultTableModel(colsSem, 0) {
             @Override
@@ -149,13 +250,26 @@ public class VentanaMetricasNegocio extends JPanel {
         EstiloUI.configurarTabla(tablaSemana);
         panelDer.add(new JScrollPane(tablaSemana), BorderLayout.CENTER);
 
-        lblResultadoDiaMenosVendido = new JLabel("Día menos vendido: —", SwingConstants.CENTER);
-        lblResultadoDiaMenosVendido.setFont(new Font("SansSerif", Font.BOLD, 16));
+        JPanel panelResumenDias = new JPanel(new GridLayout(2, 1, 4, 4));
+        panelResumenDias.setOpaque(false);
+
+        lblResultadoDiaMasVendido = new JLabel("Día más fuerte: —", SwingConstants.CENTER);
+        lblResultadoDiaMasVendido.setFont(new Font("SansSerif", Font.BOLD, 13));
+        lblResultadoDiaMasVendido.setOpaque(true);
+        lblResultadoDiaMasVendido.setBackground(new Color(232, 245, 233));
+        lblResultadoDiaMasVendido.setForeground(new Color(27, 94, 32));
+        lblResultadoDiaMasVendido.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+
+        lblResultadoDiaMenosVendido = new JLabel("Día más flojo: —", SwingConstants.CENTER);
+        lblResultadoDiaMenosVendido.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblResultadoDiaMenosVendido.setOpaque(true);
         lblResultadoDiaMenosVendido.setBackground(new Color(255, 243, 224));
         lblResultadoDiaMenosVendido.setForeground(new Color(198, 40, 40));
-        lblResultadoDiaMenosVendido.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        panelDer.add(lblResultadoDiaMenosVendido, BorderLayout.SOUTH);
+        lblResultadoDiaMenosVendido.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+
+        panelResumenDias.add(lblResultadoDiaMasVendido);
+        panelResumenDias.add(lblResultadoDiaMenosVendido);
+        panelDer.add(panelResumenDias, BorderLayout.SOUTH);
 
         panelTablas.add(panelIzq);
         panelTablas.add(panelDer);
@@ -163,24 +277,20 @@ public class VentanaMetricasNegocio extends JPanel {
         panelPrincipal.add(panelTablas, BorderLayout.CENTER);
         add(panelPrincipal, BorderLayout.CENTER);
 
-        btnRefrescar.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                cargarTodasLasMetricas();
+        btnRefrescar.addActionListener(e -> cargarTodasLasMetricas());
+
+        cmbSemanasExistentes.addActionListener(e -> {
+            if (!actualizandoCombos) {
+                actualizarTablaSemanaSeleccionada();
+                if (cmbPeriodoRanking.getSelectedIndex() == 1) {
+                    actualizarTablasRankingProductos();
+                }
             }
         });
 
-        btnAnalizarSemana.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                actualizarTablaSemanaSeleccionada();
-            }
-        });
-
-        cmbSemanasExistentes.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                actualizarTablaSemanaSeleccionada();
+        cmbPeriodoRanking.addActionListener(e -> {
+            if (!actualizandoCombos) {
+                actualizarTablasRankingProductos();
             }
         });
     }
@@ -189,55 +299,125 @@ public class VentanaMetricasNegocio extends JPanel {
         cargarTodasLasMetricas();
     }
 
-    private JPanel crearTarjetaKPI(String titulo, JLabel lblValor, Color colorBorde) {
-        JPanel card = new JPanel(new BorderLayout(6, 6));
+    private JPanel crearTarjetaKPI(String titulo, JLabel lblValor, JLabel lblSubPeriodo, Color colorBorde) {
+        JPanel card = new JPanel(new BorderLayout(2, 2));
         card.setBackground(Color.WHITE);
         card.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(colorBorde, 2),
-                BorderFactory.createEmptyBorder(10, 12, 10, 12)
+                BorderFactory.createEmptyBorder(6, 8, 6, 8)
         ));
         JLabel lblTit = new JLabel(titulo, SwingConstants.CENTER);
-        lblTit.setFont(new Font("SansSerif", Font.BOLD, 14));
+        lblTit.setFont(new Font("SansSerif", Font.BOLD, 12));
         lblTit.setForeground(colorBorde);
 
-        lblValor.setFont(new Font("SansSerif", Font.BOLD, 25));
+        lblValor.setFont(new Font("SansSerif", Font.BOLD, 22));
         lblValor.setForeground(Color.DARK_GRAY);
+
+        lblSubPeriodo.setFont(new Font("SansSerif", Font.PLAIN, 11));
+        lblSubPeriodo.setForeground(new Color(80, 90, 105));
 
         card.add(lblTit, BorderLayout.NORTH);
         card.add(lblValor, BorderLayout.CENTER);
+        card.add(lblSubPeriodo, BorderLayout.SOUTH);
         return card;
     }
 
     private void cargarTodasLasMetricas() {
-        lblMontoDiario.setText(String.format("$ %.2f", controlador.obtenerMontoDiarioHoy()));
-        lblMontoSemanal.setText(String.format("$ %.2f", controlador.obtenerMontoSemanalActual()));
-        lblMontoMensual.setText(String.format("$ %.2f", controlador.obtenerMontoMensualActual()));
-        lblMontoFiadoPendiente.setText(String.format("$ %.2f", controlador.obtenerTotalFiadoPendiente()));
+        actualizandoCombos = true;
+        try {
+            LocalDate hoy = LocalDate.now();
+            LocalDate lunesActual = hoy.minusDays(hoy.getDayOfWeek().getValue() - 1);
+            LocalDate domingoActual = lunesActual.plusDays(6);
+            LocalDate primerDiaMes = LocalDate.of(hoy.getYear(), hoy.getMonthValue(), 1);
+            LocalDate ultimoDiaMes = primerDiaMes.plusMonths(1).minusDays(1);
 
-        modeloMenosVendidos.setRowCount(0);
-        List<ResumenProductoVenta> menosVendidos = controlador.obtenerProductosMenosVendidos(25);
-        for (int i = 0; i < menosVendidos.size(); i++) {
-            ResumenProductoVenta r = menosVendidos.get(i);
-            modeloMenosVendidos.addRow(new Object[] {
-                r.getCodigoBarras(),
+            lblMontoDiario.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoDiarioHoy())));
+            lblPeriodoDiario.setText(hoy.format(FMT_FECHA) + " 00:00 → 23:59 hs");
+
+            lblMontoSemanal.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoSemanalActual())));
+            lblPeriodoSemanal.setText("Lun " + lunesActual.format(FMT_FECHA)
+                    + " → Dom " + domingoActual.format(FMT_FECHA));
+
+            lblMontoMensual.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoMensualActual())));
+            lblPeriodoMensual.setText(primerDiaMes.format(FMT_FECHA)
+                    + " 00:00 → " + ultimoDiaMes.format(FMT_FECHA) + " 23:59");
+
+            lblMontoFiadoPendiente.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerTotalFiadoPendiente())));
+            lblPeriodoFiado.setText("Al " + LocalDateTime.now().format(FMT_FECHA_HORA) + " hs");
+
+            listaLunesSemanas = controlador.obtenerSemanasDisponiblesParaAnalisis();
+            cmbSemanasExistentes.removeAllItems();
+            for (int i = 0; i < listaLunesSemanas.size(); i++) {
+                LocalDate lunes = listaLunesSemanas.get(i);
+                LocalDate domingo = lunes.plusDays(6);
+                cmbSemanasExistentes.addItem("Lun " + lunes.format(FMT_FECHA) + " al Dom " + domingo.format(FMT_FECHA));
+            }
+            if (!listaLunesSemanas.isEmpty()) {
+                cmbSemanasExistentes.setSelectedIndex(0);
+            }
+        } finally {
+            actualizandoCombos = false;
+        }
+
+        actualizarTablaSemanaSeleccionada();
+        actualizarTablasRankingProductos();
+    }
+
+    private void actualizarTablasRankingProductos() {
+        LocalDate hoy = LocalDate.now();
+        int modoPeriodo = cmbPeriodoRanking.getSelectedIndex();
+        LocalDate inicio = null;
+        LocalDate fin = null;
+
+        if (modoPeriodo == 0) {
+            inicio = LocalDate.of(hoy.getYear(), hoy.getMonthValue(), 1);
+            fin = inicio.plusMonths(1).minusDays(1);
+            lblDetallePeriodoRanking.setText("Conteo: " + inicio.format(FMT_FECHA)
+                    + " 00:00:00 → " + fin.format(FMT_FECHA) + " 23:59:59");
+        } else if (modoPeriodo == 1) {
+            int idxSem = cmbSemanasExistentes.getSelectedIndex();
+            if (idxSem >= 0 && listaLunesSemanas != null && idxSem < listaLunesSemanas.size()) {
+                inicio = listaLunesSemanas.get(idxSem);
+            } else {
+                inicio = hoy.minusDays(hoy.getDayOfWeek().getValue() - 1);
+            }
+            fin = inicio.plusDays(6);
+            lblDetallePeriodoRanking.setText("Conteo: Lun " + inicio.format(FMT_FECHA)
+                    + " 00:00:00 → Dom " + fin.format(FMT_FECHA) + " 23:59:59");
+        } else if (modoPeriodo == 2) {
+            inicio = hoy;
+            fin = hoy;
+            lblDetallePeriodoRanking.setText("Conteo: " + hoy.format(FMT_FECHA)
+                    + " 00:00:00 → 23:59:59");
+        } else {
+            lblDetallePeriodoRanking.setText("Conteo: Todas las ventas históricas registradas");
+        }
+
+        modeloMasVendidos.setRowCount(0);
+        List<ResumenProductoVenta> masVendidos = controlador.obtenerProductosMasVendidosEnPeriodo(inicio, fin, 30);
+        for (int i = 0; i < masVendidos.size(); i++) {
+            ResumenProductoVenta r = masVendidos.get(i);
+            modeloMasVendidos.addRow(new Object[] {
+                Integer.valueOf(i + 1),
                 r.getNombre(),
-                String.format("%.2f", r.getStockActual()),
+                r.getCategoria(),
                 Integer.valueOf(r.getUnidadesVendidas()),
-                String.format("$ %.2f", r.getMontoTotalGenerado())
+                String.format("$ %.2f", Double.valueOf(r.getMontoTotalGenerado()))
             });
         }
 
-        listaLunesSemanas = controlador.obtenerSemanasDisponiblesParaAnalisis();
-        cmbSemanasExistentes.removeAllItems();
-        for (int i = 0; i < listaLunesSemanas.size(); i++) {
-            LocalDate lunes = listaLunesSemanas.get(i);
-            LocalDate domingo = lunes.plusDays(6);
-            cmbSemanasExistentes.addItem("Semana del " + lunes.toString() + " al " + domingo.toString());
+        modeloMenosVendidos.setRowCount(0);
+        List<ResumenProductoVenta> menosVendidos = controlador.obtenerProductosMenosVendidosEnPeriodo(inicio, fin, 30);
+        for (int i = 0; i < menosVendidos.size(); i++) {
+            ResumenProductoVenta r = menosVendidos.get(i);
+            modeloMenosVendidos.addRow(new Object[] {
+                Integer.valueOf(i + 1),
+                r.getNombre(),
+                String.format("%.2f", Double.valueOf(r.getStockActual())),
+                Integer.valueOf(r.getUnidadesVendidas()),
+                String.format("$ %.2f", Double.valueOf(r.getMontoTotalGenerado()))
+            });
         }
-        if (!listaLunesSemanas.isEmpty()) {
-            cmbSemanasExistentes.setSelectedIndex(0);
-        }
-        actualizarTablaSemanaSeleccionada();
     }
 
     private void actualizarTablaSemanaSeleccionada() {
@@ -246,6 +426,10 @@ public class VentanaMetricasNegocio extends JPanel {
             return;
         }
         LocalDate lunesElegido = listaLunesSemanas.get(idx);
+        LocalDate domingoElegido = lunesElegido.plusDays(6);
+        lblRangoExactoSemana.setText("Conteo: Lun " + lunesElegido.format(FMT_FECHA)
+                + " 00:00:00 → Dom " + domingoElegido.format(FMT_FECHA) + " 23:59:59");
+
         List<ResumenMetricaDia> desglose = controlador.obtenerDesgloseDeSemana(lunesElegido);
 
         modeloSemana.setRowCount(0);
@@ -253,20 +437,31 @@ public class VentanaMetricasNegocio extends JPanel {
             ResumenMetricaDia d = desglose.get(i);
             modeloSemana.addRow(new Object[] {
                 d.getNombreDia(),
-                d.getFecha().toString(),
+                d.getFecha().format(FMT_FECHA),
                 Integer.valueOf(d.getCantidadTickets()),
                 Integer.valueOf(d.getUnidadesVendidas()),
-                String.format("$ %.2f", d.getMontoTotal())
+                String.format("$ %.2f", Double.valueOf(d.getMontoTotal()))
             });
+        }
+
+        ResumenMetricaDia mejorDia = controlador.determinarDiaMasVendido(desglose);
+        if (mejorDia != null) {
+            lblResultadoDiaMasVendido.setText(String.format(
+                    "MAYOR VENTA: %s (%s) — $ %.2f (%d tickets)",
+                    mejorDia.getNombreDia().toUpperCase(),
+                    mejorDia.getFecha().format(FMT_FECHA),
+                    Double.valueOf(mejorDia.getMontoTotal()),
+                    Integer.valueOf(mejorDia.getCantidadTickets())));
         }
 
         ResumenMetricaDia peorDia = controlador.determinarDiaMenosVendido(desglose);
         if (peorDia != null) {
-            lblResultadoDiaMenosVendido.setText(
-                    "DÍA MENOS VENDIDO: " + peorDia.getNombreDia().toUpperCase()
-                    + " (" + peorDia.getFecha().toString() + ") — Recaudación: $"
-                    + String.format("%.2f", peorDia.getMontoTotal())
-                    + " (" + peorDia.getCantidadTickets() + " ventas)");
+            lblResultadoDiaMenosVendido.setText(String.format(
+                    "MENOR VENTA: %s (%s) — $ %.2f (%d tickets)",
+                    peorDia.getNombreDia().toUpperCase(),
+                    peorDia.getFecha().format(FMT_FECHA),
+                    Double.valueOf(peorDia.getMontoTotal()),
+                    Integer.valueOf(peorDia.getCantidadTickets())));
         }
     }
 }

@@ -1,6 +1,7 @@
 package almacen.dao;
 
 import almacen.conexion.ConexionBD;
+import almacen.modelo.ModoAjustePrecio;
 import almacen.modelo.Producto;
 import almacen.util.MonedaUtil;
 import java.math.BigDecimal;
@@ -10,7 +11,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,6 +69,36 @@ public class ProductoDAO {
             LOGGER.error("Error al listar catálogo de productos", e);
         }
         return lista;
+    }
+
+    /**
+     * Busca si existe otro producto activo con el mismo nombre exacto (ignorando mayúsculas y espacios)
+     * bajo un código de barras diferente, para prevenir u ordenar duplicados con precios distintos.
+     */
+    public Producto buscarActivoPorNombreExacto(String nombre, String excluirCodigoBarras) {
+        if (nombre == null || nombre.trim().isEmpty()) {
+            return null;
+        }
+        String excluir = excluirCodigoBarras != null ? excluirCodigoBarras.trim() : "";
+        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
+                   + "stock_minimo, es_pesable, activo FROM PRODUCTO "
+                   + "WHERE activo = TRUE AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND codigo_barras <> ? "
+                   + "LIMIT 1";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, nombre.trim());
+                ps.setString(2, excluir);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return mapearProducto(rs);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al verificar duplicado por nombre '{}'", nombre, e);
+        }
+        return null;
     }
 
     public boolean insertarProducto(Producto producto) {
@@ -176,6 +209,85 @@ public class ProductoDAO {
             return actualizados;
         } catch (SQLException e) {
             LOGGER.error("Error al actualizar precios por categoría '{}'", categoria, e);
+            revertirSilencioso(conn);
+            return -1;
+        }
+    }
+
+    /**
+     * Aplica de forma transaccional (ACID) un ajuste por monto fijo (+$, -$ o precio fijo =$)
+     * sobre un conjunto seleccionado de productos similares (ej. todas las variedades de una misma línea).
+     * Si algún precio resultante fuera menor o igual a $0.00, revierte todo el lote devolviendo -1.
+     */
+    public int actualizarPreciosMontoFijoEnLote(List<String> codigosBarras, double monto, ModoAjustePrecio modo) {
+        if (codigosBarras == null || codigosBarras.isEmpty() || modo == null
+                || Double.isNaN(monto) || Double.isInfinite(monto) || monto <= 0.0) {
+            return -1;
+        }
+
+        BigDecimal montoDecimal = MonedaUtil.redondearMoneda(monto);
+        if (montoDecimal.compareTo(BigDecimal.ZERO) <= 0) {
+            return -1;
+        }
+
+        Set<String> codigosUnicos = new LinkedHashSet<>();
+        for (int i = 0; i < codigosBarras.size(); i++) {
+            String c = codigosBarras.get(i);
+            if (c != null && !c.trim().isEmpty()) {
+                codigosUnicos.add(c.trim());
+            }
+        }
+        if (codigosUnicos.isEmpty()) {
+            return -1;
+        }
+
+        String sqlUpdate = "UPDATE PRODUCTO SET precio_unitario = ? WHERE codigo_barras = ? AND activo = TRUE";
+        Connection conn = null;
+        try {
+            conn = ConexionBD.obtenerConexion();
+            conn.setAutoCommit(false);
+
+            List<String> listaCodigos = new ArrayList<>(codigosUnicos.size());
+            List<BigDecimal> nuevosPrecios = new ArrayList<>(codigosUnicos.size());
+
+            for (String cod : codigosUnicos) {
+                Producto p = buscarPorCodigoBarrasEnConexion(conn, cod);
+                if (p == null || !p.isActivo()) {
+                    continue;
+                }
+                BigDecimal actual = p.getPrecioUnitarioDecimal();
+                BigDecimal calculado;
+                if (modo == ModoAjustePrecio.SUMAR_MONTO) {
+                    calculado = MonedaUtil.redondearMoneda(actual.add(montoDecimal));
+                } else if (modo == ModoAjustePrecio.RESTAR_MONTO) {
+                    calculado = MonedaUtil.redondearMoneda(actual.subtract(montoDecimal));
+                } else {
+                    calculado = montoDecimal;
+                }
+
+                if (calculado.compareTo(BigDecimal.ZERO) <= 0) {
+                    conn.rollback();
+                    conn.setAutoCommit(true);
+                    return -1;
+                }
+                listaCodigos.add(cod);
+                nuevosPrecios.add(calculado);
+            }
+
+            int actualizados = 0;
+            try (PreparedStatement psUpd = conn.prepareStatement(sqlUpdate)) {
+                for (int i = 0; i < listaCodigos.size(); i++) {
+                    psUpd.setDouble(1, nuevosPrecios.get(i).doubleValue());
+                    psUpd.setString(2, listaCodigos.get(i));
+                    actualizados += psUpd.executeUpdate();
+                }
+            }
+
+            conn.commit();
+            conn.setAutoCommit(true);
+            return actualizados;
+        } catch (SQLException e) {
+            LOGGER.error("Error en actualización masiva por monto fijo ({})", modo, e);
             revertirSilencioso(conn);
             return -1;
         }

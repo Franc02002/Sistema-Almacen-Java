@@ -8,13 +8,15 @@ import javax.swing.UIManager;
 
 /**
  * Clase Principal de arranque del Sistema POS de Almacén (Java 21).
- * Inicializa la estructura de base de datos relacional, registra el cierre limpio
+ * Inicializa la estructura de base de datos relacional, registra el cierre
+ * limpio
  * con respaldo automático y despliega la interfaz gráfica Swing en el EDT.
  */
 public class Principal {
 
     public static void main(String[] args) {
-        // 1. Inicializar la Base de Datos Relacional SQL (estructura, migraciones y backup inicial)
+        // 1. Inicializar la Base de Datos Relacional SQL (estructura, migraciones y
+        // backup inicial)
         ConexionBD.inicializarBaseDeDatos();
         Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
             @Override
@@ -25,7 +27,8 @@ public class Principal {
 
         final ControladorAlmacen controlador = new ControladorAlmacen();
 
-        // 2. Configurar el Look and Feel e iniciar la ventana única con CardLayout en el EDT
+        // 2. Configurar el Look and Feel e iniciar la ventana única con CardLayout en
+        // el EDT
         try {
             UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName());
         } catch (Exception exIgnorado) {

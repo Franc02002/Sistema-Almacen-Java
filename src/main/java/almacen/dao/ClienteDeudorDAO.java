@@ -135,6 +135,122 @@ public class ClienteDeudorDAO {
         return null;
     }
 
+    public ClienteDeudor buscarActivoPorDni(String dni, int excluirIdCliente) {
+        if (dni == null || dni.trim().isEmpty()) {
+            return null;
+        }
+        String sql = "SELECT id_cliente, nombre_completo, documento_dni, telefono, direccion, activo "
+                   + "FROM CLIENTE_DEUDOR "
+                   + "WHERE activo = TRUE AND LOWER(TRIM(documento_dni)) = LOWER(TRIM(?)) AND id_cliente <> ? "
+                   + "LIMIT 1";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, dni.trim());
+                ps.setInt(2, excluirIdCliente);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return new ClienteDeudor(
+                                rs.getInt("id_cliente"),
+                                rs.getString("nombre_completo"),
+                                rs.getString("documento_dni"),
+                                rs.getString("telefono"),
+                                rs.getString("direccion"),
+                                rs.getBoolean("activo")
+                        );
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al buscar cliente por DNI '{}'", dni, e);
+        }
+        return null;
+    }
+
+    public ClienteDeudor buscarActivoPorNombreExacto(String nombre, int excluirIdCliente) {
+        if (nombre == null || nombre.trim().isEmpty()) {
+            return null;
+        }
+        String sql = "SELECT id_cliente, nombre_completo, documento_dni, telefono, direccion, activo "
+                   + "FROM CLIENTE_DEUDOR "
+                   + "WHERE activo = TRUE AND LOWER(TRIM(nombre_completo)) = LOWER(TRIM(?)) AND id_cliente <> ? "
+                   + "LIMIT 1";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, nombre.trim());
+                ps.setInt(2, excluirIdCliente);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return new ClienteDeudor(
+                                rs.getInt("id_cliente"),
+                                rs.getString("nombre_completo"),
+                                rs.getString("documento_dni"),
+                                rs.getString("telefono"),
+                                rs.getString("direccion"),
+                                rs.getBoolean("activo")
+                        );
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al buscar cliente por nombre '{}'", nombre, e);
+        }
+        return null;
+    }
+
+    /**
+     * Desactiva lógicamente a un cliente únicamente si su deuda pendiente total es exactamente $0.00.
+     */
+    public boolean desactivarClienteSinDeuda(int idCliente) {
+        if (idCliente <= 0) {
+            return false;
+        }
+        Connection conn = null;
+        try {
+            conn = ConexionBD.obtenerConexion();
+            conn.setAutoCommit(false);
+
+            String sqlDeuda = "SELECT COALESCE(SUM(saldo_pendiente), 0) AS deuda FROM VENTA "
+                            + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0";
+            try (PreparedStatement psDeuda = conn.prepareStatement(sqlDeuda)) {
+                psDeuda.setInt(1, idCliente);
+                try (ResultSet rs = psDeuda.executeQuery()) {
+                    if (rs.next()) {
+                        BigDecimal deuda = MonedaUtil.redondearMoneda(rs.getDouble("deuda"));
+                        if (deuda.compareTo(BigDecimal.ZERO) > 0) {
+                            conn.rollback();
+                            conn.setAutoCommit(true);
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            int filas;
+            try (PreparedStatement psBaja = conn.prepareStatement(
+                    "UPDATE CLIENTE_DEUDOR SET activo = FALSE WHERE id_cliente = ? AND activo = TRUE")) {
+                psBaja.setInt(1, idCliente);
+                filas = psBaja.executeUpdate();
+            }
+
+            conn.commit();
+            conn.setAutoCommit(true);
+            return filas > 0;
+        } catch (SQLException e) {
+            LOGGER.error("Error al dar de baja cliente #{}", Integer.valueOf(idCliente), e);
+            if (conn != null) {
+                try {
+                    conn.rollback();
+                    conn.setAutoCommit(true);
+                } catch (SQLException exRoll) {
+                    LOGGER.error("Error en rollback de baja de cliente", exRoll);
+                }
+            }
+            return false;
+        }
+    }
+
     public List<Venta> listarTicketsPendientesPorCliente(int idCliente) {
         List<Venta> tickets = new ArrayList<>();
         String sql = "SELECT id_venta, fecha_hora, monto_total, cantidad_items, "

@@ -77,9 +77,9 @@ public class MetricaDAO {
     }
 
     public double obtenerMontoTotalSemanal(LocalDate fechaReferencia) {
-        LocalDate haceSieteDias = fechaReferencia.minusDays(6);
-        Timestamp inicio = Timestamp.valueOf(haceSieteDias.atStartOfDay());
-        Timestamp finExclusivo = Timestamp.valueOf(fechaReferencia.plusDays(1).atStartOfDay());
+        LocalDate lunesSemana = fechaReferencia.minusDays(fechaReferencia.getDayOfWeek().getValue() - 1);
+        Timestamp inicio = Timestamp.valueOf(lunesSemana.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(lunesSemana.plusDays(7).atStartOfDay());
         return obtenerMontoEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
     }
 
@@ -109,42 +109,121 @@ public class MetricaDAO {
     }
 
     public List<ResumenProductoVenta> obtenerProductosMenosVendidos(int limite) {
+        return obtenerProductosMenosVendidosEnPeriodo(null, null, limite);
+    }
+
+    /**
+     * Obtiene el ranking de productos MÁS vendidos dentro del período indicado
+     * {@code [fechaInicio 00:00:00, fechaFinInclusiva 23:59:59.999]} (o histórico completo si las fechas son null).
+     */
+    public List<ResumenProductoVenta> obtenerProductosMasVendidosEnPeriodo(LocalDate fechaInicio,
+                                                                            LocalDate fechaFinInclusiva,
+                                                                            int limite) {
         List<ResumenProductoVenta> resultado = new ArrayList<>();
         if (limite <= 0) {
             return resultado;
         }
+        boolean filtrarFechas = (fechaInicio != null && fechaFinInclusiva != null);
+        String filtroJoin = filtrarFechas ? "AND v.fecha_hora >= ? AND v.fecha_hora < ? " : "";
+
         String sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
                    + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
                    + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
                    + "FROM PRODUCTO p "
-                   + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                   + "INNER JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta " + filtroJoin
                    + "WHERE p.activo = TRUE "
                    + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
-                   + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
+                   + "HAVING COALESCE(SUM(d.subtotal), 0) > 0 "
+                   + "ORDER BY unidades_vendidas DESC, monto_generado DESC, p.nombre ASC "
                    + "LIMIT ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
-                ps.setInt(1, limite);
+                int idx = 1;
+                if (filtrarFechas) {
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaInicio.atStartOfDay()));
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaFinInclusiva.plusDays(1).atStartOfDay()));
+                }
+                ps.setInt(idx, limite);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        ResumenProductoVenta item = new ResumenProductoVenta(
-                                rs.getString("codigo_barras"),
-                                rs.getString("nombre"),
-                                rs.getString("categoria"),
-                                MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario")).doubleValue(),
-                                MonedaUtil.redondearPeso(rs.getDouble("stock_actual")).doubleValue(),
-                                rs.getInt("unidades_vendidas"),
-                                MonedaUtil.redondearMoneda(rs.getDouble("monto_generado")).doubleValue()
-                        );
-                        resultado.add(item);
+                        resultado.add(mapearResumenProducto(rs));
                     }
                 }
             }
         } catch (SQLException e) {
-            LOGGER.error("Error al obtener productos menos vendidos", e);
+            LOGGER.error("Error al obtener ranking de productos más vendidos", e);
         }
         return resultado;
+    }
+
+    /**
+     * Obtiene el ranking de productos MENOS vendidos dentro del período indicado
+     * (incluyendo productos activos con 0 ventas en ese período).
+     */
+    public List<ResumenProductoVenta> obtenerProductosMenosVendidosEnPeriodo(LocalDate fechaInicio,
+                                                                              LocalDate fechaFinInclusiva,
+                                                                              int limite) {
+        List<ResumenProductoVenta> resultado = new ArrayList<>();
+        if (limite <= 0) {
+            return resultado;
+        }
+        boolean filtrarFechas = (fechaInicio != null && fechaFinInclusiva != null);
+        String sql;
+        if (filtrarFechas) {
+            sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.cantidad ELSE 0 END), 0) AS unidades_vendidas, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado "
+                + "FROM PRODUCTO p "
+                + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.fecha_hora >= ? AND v.fecha_hora < ? "
+                + "WHERE p.activo = TRUE "
+                + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
+                + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
+                + "LIMIT ?";
+        } else {
+            sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
+                + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
+                + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
+                + "FROM PRODUCTO p "
+                + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                + "WHERE p.activo = TRUE "
+                + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
+                + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
+                + "LIMIT ?";
+        }
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                int idx = 1;
+                if (filtrarFechas) {
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaInicio.atStartOfDay()));
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaFinInclusiva.plusDays(1).atStartOfDay()));
+                }
+                ps.setInt(idx, limite);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        resultado.add(mapearResumenProducto(rs));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al obtener ranking de productos menos vendidos", e);
+        }
+        return resultado;
+    }
+
+    private ResumenProductoVenta mapearResumenProducto(ResultSet rs) throws SQLException {
+        return new ResumenProductoVenta(
+                rs.getString("codigo_barras"),
+                rs.getString("nombre"),
+                rs.getString("categoria"),
+                MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario")).doubleValue(),
+                MonedaUtil.redondearPeso(rs.getDouble("stock_actual")).doubleValue(),
+                rs.getInt("unidades_vendidas"),
+                MonedaUtil.redondearMoneda(rs.getDouble("monto_generado")).doubleValue()
+        );
     }
 
     public List<ResumenMetricaDia> obtenerDesgloseSemanal(LocalDate lunesDeLaSemana) {

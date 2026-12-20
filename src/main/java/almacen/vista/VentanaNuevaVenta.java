@@ -6,15 +6,19 @@ import almacen.modelo.DetalleVenta;
 import almacen.modelo.Producto;
 import almacen.modelo.ResultadoCobroMP;
 import almacen.modelo.Venta;
+import almacen.util.MonedaUtil;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
 import java.awt.GridLayout;
+import java.awt.Insets;
+import java.awt.Toolkit;
 import java.awt.Window;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.KeyAdapter;
@@ -23,9 +27,18 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
 import java.util.regex.Pattern;
 import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
@@ -35,38 +48,37 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
+import javax.swing.JSplitPane;
 import javax.swing.JTable;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
 import javax.swing.RowFilter;
+import javax.swing.SpinnerDateModel;
 import javax.swing.SpinnerNumberModel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumnModel;
 import javax.swing.table.TableRowSorter;
 
 /**
- * Vista de "Nueva Venta" (Punto de Venta con Escáner) integrada dentro del sistema CardLayout.
- * Implementa:
- * <ol>
- *   <li><b>Lógica de Productos por Peso (Kilos/Gramos):</b> Al seleccionar un producto pesable,
- *       abre la ventana emergente ({@link DialogoPesoKilo}) que solicita únicamente el monto total
- *       en pesos ($) que abonará el cliente, delegando a la capa Lógica el cálculo exacto de
- *       kilos y gramos ({@code Monto / Precio por Kilo}).</li>
- *   <li><b>Descuentos Automáticos en Carrito:</b> Aplica un 8% de descuento sobre el subtotal de
- *       productos de la sección Higiene (4 o más unidades) y Galletitas (3 o más unidades).</li>
- *   <li><b>Cobros con Mercado Pago (QR Atendido):</b> Publica el carrito en el QR fijo del mostrador
- *       y ejecuta el Polling en un hilo separado ({@link DialogoCobroQR} con {@code SwingWorker}).
- *       Una vez aprobado, muestra el cartel de éxito ("Cobro Aprobado") y ejecuta la transacción SQL
- *       para guardar el ticket y descontar el stock (incluyendo las fracciones calculadas).</li>
- *   <li><b>Ventas al Contado y al "FIADO":</b> Mantiene el soporte de cuentas corrientes por cliente.</li>
- * </ol>
+ * Vista de "Nueva Venta" (Punto de Venta / Caja) optimizada para notebooks de 14 pulgadas:
+ * - Barra de escáner/búsqueda elástica (GridBagLayout) donde el campo de texto se adapta al ancho
+ *   disponible sin empujar ni ocultar los botones de acción.
+ * - Pie de totales apilado en 2 filas a la izquierda y TOTAL destacado a la derecha (BorderLayout.EAST),
+ *   evitando cualquier superposición entre "+ Nuevo Cliente" (modo FIADO) y el monto total a pagar.
+ * - Modales de Catálogo e Historial de Tickets por Fecha adaptados al área útil de pantalla.
  */
 public class VentanaNuevaVenta extends JPanel {
+
+    private static final DateTimeFormatter FMT_FECHA_HORA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
+    private static final DateTimeFormatter FMT_SOLO_HORA = DateTimeFormatter.ofPattern("HH:mm:ss");
+    private static final DateTimeFormatter FMT_SOLO_FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     private final ControladorAlmacen controlador;
     private final VentanaMenuPrincipal navegador;
@@ -86,12 +98,13 @@ public class VentanaNuevaVenta extends JPanel {
         this.navegador = navegador;
         configurarPanel();
         inicializarComponentes();
+        registrarAtajosGlobalesTeclado();
         actualizarVistaVenta();
     }
 
     private void configurarPanel() {
         setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        setLayout(new BorderLayout(12, 12));
+        setLayout(new BorderLayout(8, 8));
         addComponentListener(new ComponentAdapter() {
             @Override
             public void componentShown(ComponentEvent e) {
@@ -101,94 +114,118 @@ public class VentanaNuevaVenta extends JPanel {
     }
 
     private void inicializarComponentes() {
-        // 1. PANEL SUPERIOR: Barra de Encabezado con Botón "Volver atrás" + Entrada de Escáner
-        JPanel panelNorte = new JPanel(new BorderLayout(10, 10));
+        // 1. PANEL SUPERIOR: Encabezado + Entrada unificada elástica (Escáner o Nombre de Producto)
+        JPanel panelNorte = new JPanel(new BorderLayout(6, 6));
         panelNorte.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelNorte.setBorder(BorderFactory.createEmptyBorder(10, 16, 4, 16));
+        panelNorte.setBorder(BorderFactory.createEmptyBorder(8, 12, 2, 12));
 
-        JButton btnIrCuentas = new JButton("Ver Cuentas Corrientes (Fiado)");
-        btnIrCuentas.setFont(new Font("SansSerif", Font.BOLD, 14));
+        JButton btnIrCuentas = new JButton("Cuentas Corrientes (Fiado)");
+        btnIrCuentas.setFont(new Font("SansSerif", Font.BOLD, 13));
         btnIrCuentas.setBackground(EstiloUI.COLOR_BOTON_MORADO);
         btnIrCuentas.setForeground(Color.WHITE);
         btnIrCuentas.setFocusPainted(false);
-        btnIrCuentas.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                if (navegador != null) {
-                    navegador.mostrarVista(VentanaMenuPrincipal.VISTA_CUENTAS_CORRIENTES);
-                }
+        btnIrCuentas.addActionListener(e -> {
+            if (navegador != null) {
+                navegador.mostrarVista(VentanaMenuPrincipal.VISTA_CUENTAS_CORRIENTES);
             }
         });
 
         JPanel bannerTitulo = EstiloUI.crearBarraEncabezadoSeccion(
                 "CAJA / PUNTO DE VENTA",
-                new ActionListener() {
-                    @Override
-                    public void actionPerformed(ActionEvent e) {
-                        if (navegador != null) {
-                            navegador.volverAtras();
-                        }
+                e -> {
+                    if (navegador != null) {
+                        navegador.volverAtras();
                     }
                 },
                 btnIrCuentas
         );
         panelNorte.add(bannerTitulo, BorderLayout.NORTH);
 
-        JPanel panelEscaner = new JPanel(new FlowLayout(FlowLayout.LEFT, 14, 10));
+        JPanel panelEscaner = new JPanel(new GridBagLayout());
         panelEscaner.setBackground(Color.WHITE);
-        panelEscaner.setBorder(BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
-                " Entrada de Escáner / Código de Barras (En productos al peso solicitará el monto en $ a llevar) "));
+        panelEscaner.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createTitledBorder(
+                        BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
+                        " Escáner o Búsqueda Rápida (Escanee el código o escriba el nombre y presione Enter) "),
+                BorderFactory.createEmptyBorder(4, 8, 6, 8)
+        ));
 
-        JLabel lblCod = new JLabel("Código de Barras:");
+        JLabel lblCod = new JLabel("Producto / Escáner:");
         lblCod.setFont(EstiloUI.FUENTE_SUBTITULO);
-        txtCodigoBarras = new JTextField(18);
-        txtCodigoBarras.setFont(new Font("Monospaced", Font.BOLD, 20));
-        txtCodigoBarras.setToolTipText("Pase el producto por el lector o digite el código y presione Enter");
+        txtCodigoBarras = new JTextField();
+        txtCodigoBarras.setFont(new Font("SansSerif", Font.BOLD, 18));
+        txtCodigoBarras.setPreferredSize(new Dimension(220, 38));
+        txtCodigoBarras.setMinimumSize(new Dimension(140, 36));
+        txtCodigoBarras.setToolTipText("Pase el lector de barras o escriba el nombre del producto (ej: Manaos) y presione Enter");
 
-        JLabel lblCant = new JLabel("Cant. Unid.:");
-        lblCant.setFont(EstiloUI.FUENTE_SUBTITULO);
+        JLabel lblCant = new JLabel("Unid.:");
+        lblCant.setFont(EstiloUI.FUENTE_ETIQUETA);
         spnCantidad = new JSpinner(new SpinnerNumberModel(1, 1, 999, 1));
-        spnCantidad.setFont(new Font("SansSerif", Font.BOLD, 18));
-        spnCantidad.setPreferredSize(new Dimension(80, 38));
+        spnCantidad.setFont(new Font("SansSerif", Font.BOLD, 16));
+        spnCantidad.setPreferredSize(new Dimension(70, 38));
+        spnCantidad.setMinimumSize(new Dimension(64, 36));
 
         JButton btnAgregarManual = EstiloUI.crearBotonGrande(
-                "AGREGAR AL TICKET ",
-                "Suma unidad o pide monto ($) si es por peso",
+                "AGREGAR [ENTER]",
+                "Suma ítem o busca",
                 EstiloUI.COLOR_BOTON_PRIMARIO);
-        btnAgregarManual.setPreferredSize(new Dimension(265, 58));
+        btnAgregarManual.setPreferredSize(new Dimension(190, 50));
 
         JButton btnBuscarCatalogo = EstiloUI.crearBotonGrande(
-                "BUSCAR EN CATÁLOGO",
-                "Elegir producto de la lista del almacén",
+                "CATÁLOGO [F2]",
+                "Buscar por nombre",
                 EstiloUI.COLOR_BOTON_NEUTRO);
-        btnBuscarCatalogo.setPreferredSize(new Dimension(235, 58));
+        btnBuscarCatalogo.setPreferredSize(new Dimension(180, 50));
 
-        panelEscaner.add(lblCod);
-        panelEscaner.add(txtCodigoBarras);
-        panelEscaner.add(lblCant);
-        panelEscaner.add(spnCantidad);
-        panelEscaner.add(btnAgregarManual);
-        panelEscaner.add(btnBuscarCatalogo);
+        GridBagConstraints gbcE = new GridBagConstraints();
+        gbcE.gridy = 0;
+        gbcE.anchor = GridBagConstraints.CENTER;
+
+        gbcE.gridx = 0;
+        gbcE.insets = new Insets(0, 2, 0, 8);
+        panelEscaner.add(lblCod, gbcE);
+
+        gbcE.gridx = 1;
+        gbcE.weightx = 1.0;
+        gbcE.fill = GridBagConstraints.HORIZONTAL;
+        gbcE.insets = new Insets(0, 0, 0, 10);
+        panelEscaner.add(txtCodigoBarras, gbcE);
+
+        gbcE.gridx = 2;
+        gbcE.weightx = 0.0;
+        gbcE.fill = GridBagConstraints.NONE;
+        gbcE.insets = new Insets(0, 0, 0, 6);
+        panelEscaner.add(lblCant, gbcE);
+
+        gbcE.gridx = 3;
+        gbcE.insets = new Insets(0, 0, 0, 10);
+        panelEscaner.add(spnCantidad, gbcE);
+
+        gbcE.gridx = 4;
+        gbcE.insets = new Insets(0, 0, 0, 8);
+        panelEscaner.add(btnAgregarManual, gbcE);
+
+        gbcE.gridx = 5;
+        gbcE.insets = new Insets(0, 0, 0, 2);
+        panelEscaner.add(btnBuscarCatalogo, gbcE);
 
         panelNorte.add(panelEscaner, BorderLayout.CENTER);
 
         lblEstadoEscaneo = new JLabel(
-                "Listo para escanear.");
-        lblEstadoEscaneo.setFont(new Font("SansSerif", Font.BOLD, 15));
+                "Listo para vender. Tip: Doble Clic para editar renglón, '+' / '-' para ajustar unidades o 'Supr' para quitar.");
+        lblEstadoEscaneo.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblEstadoEscaneo.setForeground(new Color(25, 118, 210));
         panelNorte.add(lblEstadoEscaneo, BorderLayout.SOUTH);
 
         add(panelNorte, BorderLayout.NORTH);
 
-        // 2. PANEL CENTRAL: Tabla de Productos que conforman la venta actual
-        JPanel panelCentro = new JPanel(new BorderLayout(8, 8));
+        // 2. PANEL CENTRAL: Carrito limpio SIN columna de código de barras y con tipografía de alta visibilidad
+        JPanel panelCentro = new JPanel(new BorderLayout(6, 6));
         panelCentro.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelCentro.setBorder(BorderFactory.createEmptyBorder(0, 16, 0, 16));
+        panelCentro.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
 
         String[] columnas = new String[] {
-            "N° Renglón", "Código de Barras", "Descripción del Artículo (y Peso / Descuento si aplica)",
-            "Cant. / Kilos (Gr)", "Precio Base ($)", "Subtotal ($)"
+            "#", "Producto", "Cant. / Peso", "Precio Unit. ($)", "Subtotal ($)"
         };
         modeloTabla = new DefaultTableModel(columnas, 0) {
             @Override
@@ -198,35 +235,44 @@ public class VentanaNuevaVenta extends JPanel {
         };
 
         tablaVenta = new JTable(modeloTabla);
-        EstiloUI.configurarTabla(tablaVenta);
+        configurarTablaCarritoAltaVisibilidad();
+
         JScrollPane scrollTabla = new JScrollPane(tablaVenta);
         scrollTabla.setBorder(BorderFactory.createTitledBorder(
                 BorderFactory.createLineBorder(new Color(180, 190, 205), 1),
-                " Carrito / Subticket Actual "));
+                " Ticket Actual (Doble clic en un producto para cambiar cantidad/monto | Tecla Supr para quitar) "));
         panelCentro.add(scrollTabla, BorderLayout.CENTER);
 
         add(panelCentro, BorderLayout.CENTER);
 
-        // 3. PANEL INFERIOR: Medio de Pago (incluyendo MERCADO PAGO QR y FIADO) + Total + Botonera
-        JPanel panelSur = new JPanel(new BorderLayout(10, 10));
+        // 3. PANEL INFERIOR: Medio de Pago (en 2 filas limpias sin chocar con TOTAL) + Botonera 14"
+        JPanel panelSur = new JPanel(new BorderLayout(8, 8));
         panelSur.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelSur.setBorder(BorderFactory.createEmptyBorder(6, 16, 14, 16));
+        panelSur.setBorder(BorderFactory.createEmptyBorder(2, 12, 10, 12));
 
-        JPanel panelTotales = new JPanel(new BorderLayout(14, 8));
+        JPanel panelTotales = new JPanel(new BorderLayout(16, 4));
         panelTotales.setBackground(new Color(232, 245, 233));
         panelTotales.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_EXITO, 2),
-                BorderFactory.createEmptyBorder(10, 16, 10, 16)
+                BorderFactory.createEmptyBorder(8, 14, 8, 14)
         ));
 
-        JPanel panelIzqTotales = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 4));
+        // Columna izquierda en CENTER apilada verticalmente:
+        // Fila 1: Renglones/Ítems + Medio de Pago
+        // Fila 2: Selector de Cliente Fiado + botón "+ Nuevo Cliente" (aparece debajo, nunca encima del TOTAL)
+        JPanel panelIzqTotales = new JPanel();
+        panelIzqTotales.setLayout(new BoxLayout(panelIzqTotales, BoxLayout.Y_AXIS));
         panelIzqTotales.setOpaque(false);
 
+        JPanel filaMedioPago = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 2));
+        filaMedioPago.setOpaque(false);
+        filaMedioPago.setAlignmentX(Component.LEFT_ALIGNMENT);
+
         lblCantidadUnidades = new JLabel("Ítems: 0");
-        lblCantidadUnidades.setFont(new Font("SansSerif", Font.BOLD, 17));
+        lblCantidadUnidades.setFont(new Font("SansSerif", Font.BOLD, 15));
 
         JLabel lblPago = new JLabel("  Medio de Pago:");
-        lblPago.setFont(new Font("SansSerif", Font.BOLD, 17));
+        lblPago.setFont(new Font("SansSerif", Font.BOLD, 15));
         cmbMetodoPago = new JComboBox<>(new String[] {
             "EFECTIVO",
             "MERCADO PAGO QR",
@@ -234,76 +280,109 @@ public class VentanaNuevaVenta extends JPanel {
             "TRANSFERENCIA",
             "FIADO"
         });
-        cmbMetodoPago.setFont(new Font("SansSerif", Font.BOLD, 16));
+        cmbMetodoPago.setFont(new Font("SansSerif", Font.BOLD, 15));
 
-        // Subpanel que se activa cuando el cajero selecciona el medio de pago "FIADO"
-        panelClienteFiado = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        filaMedioPago.add(lblCantidadUnidades);
+        filaMedioPago.add(lblPago);
+        filaMedioPago.add(cmbMetodoPago);
+
+        panelClienteFiado = new JPanel(new GridBagLayout());
         panelClienteFiado.setOpaque(false);
-        JLabel lblCli = new JLabel("Cliente Deudor:");
-        lblCli.setFont(new Font("SansSerif", Font.BOLD, 16));
+        panelClienteFiado.setAlignmentX(Component.LEFT_ALIGNMENT);
+        panelClienteFiado.setBorder(BorderFactory.createEmptyBorder(4, 10, 2, 4));
+
+        JLabel lblCli = new JLabel("Cliente Fiado:");
+        lblCli.setFont(new Font("SansSerif", Font.BOLD, 15));
         lblCli.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
 
         cmbClienteDeudor = new JComboBox<>();
-        cmbClienteDeudor.setPreferredSize(new Dimension(230, 34));
-        cmbClienteDeudor.setFont(new Font("SansSerif", Font.BOLD, 15));
+        cmbClienteDeudor.setPreferredSize(new Dimension(250, 32));
+        cmbClienteDeudor.setMinimumSize(new Dimension(160, 30));
+        cmbClienteDeudor.setFont(new Font("SansSerif", Font.BOLD, 14));
 
         JButton btnNuevoClienteRapido = new JButton("+ Nuevo Cliente");
-        btnNuevoClienteRapido.setFont(new Font("SansSerif", Font.BOLD, 14));
+        btnNuevoClienteRapido.setFont(new Font("SansSerif", Font.BOLD, 13));
         btnNuevoClienteRapido.setBackground(EstiloUI.COLOR_BOTON_PRIMARIO);
         btnNuevoClienteRapido.setForeground(Color.WHITE);
         btnNuevoClienteRapido.setFocusPainted(false);
 
-        panelClienteFiado.add(lblCli);
-        panelClienteFiado.add(cmbClienteDeudor);
-        panelClienteFiado.add(btnNuevoClienteRapido);
+        GridBagConstraints gbcFiado = new GridBagConstraints();
+        gbcFiado.gridy = 0;
+        gbcFiado.anchor = GridBagConstraints.WEST;
+
+        gbcFiado.gridx = 0;
+        gbcFiado.insets = new Insets(0, 0, 0, 8);
+        panelClienteFiado.add(lblCli, gbcFiado);
+
+        gbcFiado.gridx = 1;
+        gbcFiado.weightx = 1.0;
+        gbcFiado.fill = GridBagConstraints.HORIZONTAL;
+        gbcFiado.insets = new Insets(0, 0, 0, 8);
+        panelClienteFiado.add(cmbClienteDeudor, gbcFiado);
+
+        gbcFiado.gridx = 2;
+        gbcFiado.weightx = 0.0;
+        gbcFiado.fill = GridBagConstraints.NONE;
+        gbcFiado.insets = new Insets(0, 0, 0, 8);
+        panelClienteFiado.add(btnNuevoClienteRapido, gbcFiado);
+
+        // Espaciador elástico para que el combo no se estire de más en monitores anchos
+        GridBagConstraints gbcSpacer = new GridBagConstraints();
+        gbcSpacer.gridx = 3;
+        gbcSpacer.gridy = 0;
+        gbcSpacer.weightx = 1.5;
+        gbcSpacer.fill = GridBagConstraints.HORIZONTAL;
+        JPanel spacerFiado = new JPanel();
+        spacerFiado.setOpaque(false);
+        panelClienteFiado.add(spacerFiado, gbcSpacer);
+
         panelClienteFiado.setVisible(false);
 
-        panelIzqTotales.add(lblCantidadUnidades);
-        panelIzqTotales.add(lblPago);
-        panelIzqTotales.add(cmbMetodoPago);
+        panelIzqTotales.add(filaMedioPago);
         panelIzqTotales.add(panelClienteFiado);
 
-        lblTotalPagar = new JLabel("TOTAL A COBRAR: $ 0,00");
+        lblTotalPagar = new JLabel("TOTAL: $ 0.00");
         lblTotalPagar.setFont(EstiloUI.FUENTE_TOTAL_GIGANTE);
         lblTotalPagar.setForeground(new Color(27, 94, 32));
         lblTotalPagar.setHorizontalAlignment(SwingConstants.RIGHT);
+        lblTotalPagar.setVerticalAlignment(SwingConstants.CENTER);
+        lblTotalPagar.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 2));
 
-        panelTotales.add(panelIzqTotales, BorderLayout.WEST);
+        panelTotales.add(panelIzqTotales, BorderLayout.CENTER);
         panelTotales.add(lblTotalPagar, BorderLayout.EAST);
         panelSur.add(panelTotales, BorderLayout.NORTH);
 
-        // Botonera Grande de Opciones Claras (6 botones incluyendo acceso directo a QR Mercado Pago)
-        JPanel panelBotonesGrandes = new JPanel(new GridLayout(1, 6, 10, 0));
+        JPanel panelBotonesGrandes = new JPanel(new GridLayout(1, 6, 8, 0));
         panelBotonesGrandes.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
         JButton btnCambiarCant = EstiloUI.crearBotonGrande(
                 "MODIFICAR ÍTEM",
-                "Cambia unidades o monto ($)",
+                "Unidades o monto ($)",
                 EstiloUI.COLOR_BOTON_PRIMARIO);
 
         JButton btnQuitarItem = EstiloUI.crearBotonGrande(
-                "QUITAR PRODUCTO",
-                "Elimina el renglón marcado",
+                "QUITAR [SUPR]",
+                "Borra renglón",
                 EstiloUI.COLOR_BOTON_ADVERTENCIA);
 
         JButton btnCancelarVenta = EstiloUI.crearBotonGrande(
                 "VACIAR CARRITO",
-                "Reinicia el ticket actual",
+                "Reinicia ticket",
                 EstiloUI.COLOR_BOTON_PELIGRO);
 
         JButton btnVerUltimosTickets = EstiloUI.crearBotonGrande(
-                "HISTORIAL TICKETS",
-                "Ver ventas y referencias MP",
+                "TICKETS [F4]",
+                "Ventas por fecha",
                 EstiloUI.COLOR_BOTON_NEUTRO);
 
         JButton btnCobrarQrDirecto = EstiloUI.crearBotonGrande(
-                "COBRAR CON QR MP",
-                "Envía orden al QR y hace Polling",
+                "QR MP [F8]",
+                "Cobro con QR",
                 new Color(0, 140, 205));
 
         JButton btnCobrarVenta = EstiloUI.crearBotonGrande(
-                "CONFIRMAR Y COBRAR",
-                "Cierra según el medio elegido",
+                "COBRAR [F12]",
+                "Finalizar venta",
                 EstiloUI.COLOR_BOTON_EXITO);
 
         panelBotonesGrandes.add(btnCambiarCant);
@@ -317,99 +396,192 @@ public class VentanaNuevaVenta extends JPanel {
         add(panelSur, BorderLayout.SOUTH);
 
         // =====================================================================
-        // EVENTOS
+        // EVENTOS DE CAJA RÁPIDA
         // =====================================================================
         txtCodigoBarras.addKeyListener(new KeyAdapter() {
             @Override
             public void keyPressed(KeyEvent e) {
                 if (e.getKeyCode() == KeyEvent.VK_ENTER) {
-                    procesarEscaneoActual();
+                    procesarEscaneoOBusquedaActual();
+                } else if (e.getKeyCode() == KeyEvent.VK_DOWN && tablaVenta.getRowCount() > 0) {
+                    tablaVenta.requestFocusInWindow();
+                    if (tablaVenta.getSelectedRow() < 0) {
+                        tablaVenta.setRowSelectionInterval(tablaVenta.getRowCount() - 1, tablaVenta.getRowCount() - 1);
+                    }
                 }
             }
         });
 
-        btnAgregarManual.addActionListener(new ActionListener() {
+        tablaVenta.addMouseListener(new MouseAdapter() {
             @Override
-            public void actionPerformed(ActionEvent e) {
-                procesarEscaneoActual();
+            public void mouseClicked(MouseEvent e) {
+                if (e.getClickCount() == 2 && tablaVenta.getSelectedRow() >= 0) {
+                    cambiarCantidadOMontoSeleccionado();
+                }
             }
         });
 
-        btnBuscarCatalogo.addActionListener(new ActionListener() {
+        tablaVenta.addKeyListener(new KeyAdapter() {
             @Override
-            public void actionPerformed(ActionEvent e) {
-                seleccionarProductoDesdeLista();
+            public void keyPressed(KeyEvent e) {
+                int fila = tablaVenta.getSelectedRow();
+                if (fila < 0) {
+                    return;
+                }
+                if (e.getKeyCode() == KeyEvent.VK_DELETE) {
+                    e.consume();
+                    quitarRenglonSeleccionado();
+                } else if (e.getKeyCode() == KeyEvent.VK_ENTER) {
+                    e.consume();
+                    cambiarCantidadOMontoSeleccionado();
+                } else if (e.getKeyChar() == '+') {
+                    e.consume();
+                    ajustarUnidadesRapidoEnFila(fila, 1);
+                } else if (e.getKeyChar() == '-') {
+                    e.consume();
+                    ajustarUnidadesRapidoEnFila(fila, -1);
+                }
             }
         });
 
-        cmbMetodoPago.addActionListener(new ActionListener() {
+        btnAgregarManual.addActionListener(e -> procesarEscaneoOBusquedaActual());
+        btnBuscarCatalogo.addActionListener(e -> seleccionarProductoDesdeLista(""));
+
+        cmbMetodoPago.addActionListener(e -> {
+            String medio = (String) cmbMetodoPago.getSelectedItem();
+            boolean esFiado = "FIADO".equalsIgnoreCase(medio);
+            panelClienteFiado.setVisible(esFiado);
+            if (esFiado) {
+                recargarComboClientesDeudores();
+                lblTotalPagar.setForeground(EstiloUI.COLOR_BOTON_ADVERTENCIA);
+            } else if (medio != null && medio.contains("MERCADO PAGO")) {
+                lblTotalPagar.setForeground(new Color(0, 119, 182));
+            } else {
+                lblTotalPagar.setForeground(new Color(27, 94, 32));
+            }
+            panelTotales.revalidate();
+            revalidate();
+            repaint();
+            enfocarCampoCodigoBarras();
+        });
+
+        btnNuevoClienteRapido.addActionListener(e -> crearClienteDeudorRapido());
+        btnCambiarCant.addActionListener(e -> cambiarCantidadOMontoSeleccionado());
+        btnQuitarItem.addActionListener(e -> quitarRenglonSeleccionado());
+        btnCancelarVenta.addActionListener(e -> cancelarVentaActual());
+        btnVerUltimosTickets.addActionListener(e -> mostrarHistorialTicketsPorFecha());
+        btnCobrarQrDirecto.addActionListener(e -> {
+            cmbMetodoPago.setSelectedItem("MERCADO PAGO QR");
+            cobrarYFinalizar();
+        });
+        btnCobrarVenta.addActionListener(e -> cobrarYFinalizar());
+    }
+
+    private void configurarTablaCarritoAltaVisibilidad() {
+        EstiloUI.configurarTabla(tablaVenta);
+        tablaVenta.setRowHeight(38);
+        tablaVenta.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+
+        TableColumnModel cols = tablaVenta.getColumnModel();
+        cols.getColumn(0).setPreferredWidth(48);
+        cols.getColumn(0).setMaxWidth(60);
+        cols.getColumn(1).setPreferredWidth(540);
+        cols.getColumn(2).setPreferredWidth(145);
+        cols.getColumn(3).setPreferredWidth(140);
+        cols.getColumn(4).setPreferredWidth(155);
+
+        final Font fuenteNombre = new Font("SansSerif", Font.BOLD, 17);
+        final Font fuenteSecundaria = new Font("SansSerif", Font.PLAIN, 15);
+        final Font fuenteSubtotal = new Font("SansSerif", Font.BOLD, 17);
+        final Color filaPar = Color.WHITE;
+        final Color filaImpar = new Color(245, 249, 253);
+
+        DefaultTableCellRenderer rendererCarrito = new DefaultTableCellRenderer() {
             @Override
-            public void actionPerformed(ActionEvent e) {
-                String medio = (String) cmbMetodoPago.getSelectedItem();
-                boolean esFiado = "FIADO".equalsIgnoreCase(medio);
-                panelClienteFiado.setVisible(esFiado);
-                if (esFiado) {
-                    recargarComboClientesDeudores();
-                    lblTotalPagar.setForeground(EstiloUI.COLOR_BOTON_ADVERTENCIA);
-                } else if (medio != null && medio.contains("MERCADO PAGO")) {
-                    lblTotalPagar.setForeground(new Color(0, 119, 182));
+            public Component getTableCellRendererComponent(JTable table, Object value,
+                    boolean isSelected, boolean hasFocus, int row, int column) {
+                JLabel cell = (JLabel) super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, column);
+                cell.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 10));
+
+                if (!isSelected) {
+                    cell.setBackground((row % 2 == 0) ? filaPar : filaImpar);
+                }
+
+                String textoCompleto = value != null ? value.toString() : "";
+                if (column == 0) {
+                    cell.setHorizontalAlignment(SwingConstants.CENTER);
+                    cell.setFont(fuenteSecundaria);
+                    cell.setForeground(isSelected ? Color.BLACK : Color.DARK_GRAY);
+                } else if (column == 1) {
+                    cell.setHorizontalAlignment(SwingConstants.LEFT);
+                    cell.setFont(fuenteNombre);
+                    cell.setForeground(new Color(15, 28, 46));
+                    cell.setToolTipText(textoCompleto);
+                } else if (column == 2) {
+                    cell.setHorizontalAlignment(SwingConstants.CENTER);
+                    cell.setFont(new Font("SansSerif", Font.BOLD, 15));
+                    cell.setForeground(new Color(35, 55, 80));
+                } else if (column == 3) {
+                    cell.setHorizontalAlignment(SwingConstants.RIGHT);
+                    cell.setFont(fuenteSecundaria);
+                    cell.setForeground(new Color(65, 75, 85));
                 } else {
-                    lblTotalPagar.setForeground(new Color(27, 94, 32));
+                    cell.setHorizontalAlignment(SwingConstants.RIGHT);
+                    cell.setFont(fuenteSubtotal);
+                    cell.setForeground(isSelected ? new Color(15, 75, 25) : new Color(27, 94, 32));
                 }
-                revalidate();
-                repaint();
+                return cell;
             }
-        });
+        };
 
-        btnNuevoClienteRapido.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                crearClienteDeudorRapido();
-            }
-        });
+        for (int i = 0; i < cols.getColumnCount(); i++) {
+            cols.getColumn(i).setCellRenderer(rendererCarrito);
+        }
+    }
 
-        btnCambiarCant.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                cambiarCantidadOMontoSeleccionado();
-            }
-        });
+    private void registrarAtajosGlobalesTeclado() {
+        registerKeyboardAction(
+                e -> seleccionarProductoDesdeLista(txtCodigoBarras.getText().trim()),
+                KeyStroke.getKeyStroke(KeyEvent.VK_F2, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+        registerKeyboardAction(
+                e -> mostrarHistorialTicketsPorFecha(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_F4, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+        registerKeyboardAction(
+                e -> {
+                    cmbMetodoPago.setSelectedItem("MERCADO PAGO QR");
+                    cobrarYFinalizar();
+                },
+                KeyStroke.getKeyStroke(KeyEvent.VK_F8, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+        registerKeyboardAction(
+                e -> cobrarYFinalizar(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_F12, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW);
+    }
 
-        btnQuitarItem.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                quitarRenglonSeleccionado();
-            }
-        });
-
-        btnCancelarVenta.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                cancelarVentaActual();
-            }
-        });
-
-        btnVerUltimosTickets.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarHistorialTicketsEmitidos();
-            }
-        });
-
-        btnCobrarQrDirecto.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                cmbMetodoPago.setSelectedItem("MERCADO PAGO QR");
-                cobrarYFinalizar();
-            }
-        });
-
-        btnCobrarVenta.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                cobrarYFinalizar();
-            }
-        });
+    private void ajustarUnidadesRapidoEnFila(int fila, int delta) {
+        List<DetalleVenta> detalles = controlador.getVentaEnCurso().getDetalles();
+        if (fila < 0 || fila >= detalles.size()) {
+            return;
+        }
+        DetalleVenta det = detalles.get(fila);
+        if (det.esItemPorPeso()) {
+            cambiarCantidadOMontoSeleccionado();
+            return;
+        }
+        int nuevaCant = det.getCantidad() + delta;
+        String rta = controlador.modificarRenglonVenta(fila, nuevaCant);
+        lblEstadoEscaneo.setForeground(rta.startsWith("OK:") ? new Color(46, 125, 50) : EstiloUI.COLOR_BOTON_PELIGRO);
+        lblEstadoEscaneo.setText(rta);
+        actualizarVistaVenta();
+        if (nuevaCant > 0 && fila < tablaVenta.getRowCount()) {
+            tablaVenta.setRowSelectionInterval(fila, fila);
+        } else {
+            enfocarCampoCodigoBarras();
+        }
     }
 
     public void enfocarCampoCodigoBarras() {
@@ -451,7 +623,7 @@ public class VentanaNuevaVenta extends JPanel {
         panelForm.add(txtDir);
 
         int op = JOptionPane.showConfirmDialog(this, panelForm,
-                "Registrar Nuevo Cliente para Fiado ",
+                "Registrar Nuevo Cliente para Fiado",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
 
         if (op == JOptionPane.OK_OPTION) {
@@ -459,17 +631,16 @@ public class VentanaNuevaVenta extends JPanel {
                     txtNombre.getText(), txtDni.getText(), txtTel.getText(), txtDir.getText());
             if (rta.startsWith("OK:")) {
                 recargarComboClientesDeudores();
-                if (cmbClienteDeudor.getItemCount() > 0) {
-                    String nomBuscado = txtNombre.getText().trim();
-                    for (int i = 0; i < cmbClienteDeudor.getItemCount(); i++) {
-                        ClienteDeudor c = cmbClienteDeudor.getItemAt(i);
-                        if (c.getNombreCompleto().equalsIgnoreCase(nomBuscado)) {
-                            cmbClienteDeudor.setSelectedIndex(i);
-                            break;
-                        }
+                String nomBuscado = txtNombre.getText().trim();
+                for (int i = 0; i < cmbClienteDeudor.getItemCount(); i++) {
+                    ClienteDeudor c = cmbClienteDeudor.getItemAt(i);
+                    if (c.getNombreCompleto().equalsIgnoreCase(nomBuscado)) {
+                        cmbClienteDeudor.setSelectedIndex(i);
+                        break;
                     }
                 }
-                JOptionPane.showMessageDialog(this, rta, "Cliente Registrado", JOptionPane.INFORMATION_MESSAGE);
+                lblEstadoEscaneo.setForeground(new Color(46, 125, 50));
+                lblEstadoEscaneo.setText(rta);
             } else {
                 JOptionPane.showMessageDialog(this, rta, "Atención", JOptionPane.WARNING_MESSAGE);
             }
@@ -477,27 +648,42 @@ public class VentanaNuevaVenta extends JPanel {
         enfocarCampoCodigoBarras();
     }
 
-    private void procesarEscaneoActual() {
-        String codigo = txtCodigoBarras.getText().trim();
-        if (codigo.isEmpty()) {
-            lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
-            lblEstadoEscaneo.setText("ERROR: Escanee o escriba un código de barras.");
-            txtCodigoBarras.setText("");
+    private void procesarEscaneoOBusquedaActual() {
+        String entrada = txtCodigoBarras.getText().trim();
+        if (entrada.isEmpty()) {
             enfocarCampoCodigoBarras();
             return;
         }
 
-        Producto prod = controlador.buscarProductoPorCodigo(codigo);
+        Producto prod = controlador.buscarProductoPorCodigo(entrada);
         if (prod == null) {
-            String msg = "ERROR: Producto no encontrado para el código [" + codigo + "].";
+            if (contieneLetras(entrada)) {
+                txtCodigoBarras.setText("");
+                seleccionarProductoDesdeLista(entrada);
+                return;
+            }
+            Toolkit.getDefaultToolkit().beep();
+            String msg = "Producto no registrado en catálogo. Use F2 o escriba el nombre para buscar.";
             lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
-            lblEstadoEscaneo.setText(msg);
-            JOptionPane.showMessageDialog(this, msg, "Código No Registrado", JOptionPane.WARNING_MESSAGE);
-            txtCodigoBarras.setText("");
+            lblEstadoEscaneo.setText("ATENCIÓN: " + msg);
+            txtCodigoBarras.selectAll();
             enfocarCampoCodigoBarras();
             return;
         }
 
+        agregarProductoEncontradoAlCarrito(prod);
+    }
+
+    private boolean contieneLetras(String texto) {
+        for (int i = 0; i < texto.length(); i++) {
+            if (Character.isLetter(texto.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void agregarProductoEncontradoAlCarrito(Producto prod) {
         String respuesta;
         if (prod.esProductoPesable()) {
             Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
@@ -506,7 +692,7 @@ public class VentanaNuevaVenta extends JPanel {
 
             if (!modalPesoPorMonto.isConfirmado()) {
                 lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_NEUTRO);
-                lblEstadoEscaneo.setText("Ingreso de artículo pesable cancelado. Listo para seguir escaneando.");
+                lblEstadoEscaneo.setText("Ingreso de artículo pesable cancelado. Listo para seguir vendiendo.");
                 txtCodigoBarras.setText("");
                 enfocarCampoCodigoBarras();
                 return;
@@ -515,7 +701,7 @@ public class VentanaNuevaVenta extends JPanel {
                     prod.getCodigoBarras(), modalPesoPorMonto.getMontoConfirmado());
         } else {
             int cantidad = ((Integer) spnCantidad.getValue()).intValue();
-            respuesta = controlador.escanearProductoEnVenta(codigo, cantidad);
+            respuesta = controlador.escanearProductoEnVenta(prod.getCodigoBarras(), cantidad);
         }
 
         if (respuesta != null && respuesta.startsWith("OK:")) {
@@ -525,22 +711,23 @@ public class VentanaNuevaVenta extends JPanel {
             spnCantidad.setValue(Integer.valueOf(1));
             actualizarVistaVenta();
         } else {
+            Toolkit.getDefaultToolkit().beep();
             String msgError = (respuesta != null && !respuesta.trim().isEmpty())
                     ? respuesta
-                    : "ERROR: No se pudo procesar el código de barras.";
+                    : "ERROR: No se pudo agregar el producto.";
             lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
             lblEstadoEscaneo.setText(msgError);
-            JOptionPane.showMessageDialog(this, msgError, "Atención al escanear", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, msgError, "Stock o Validación", JOptionPane.WARNING_MESSAGE);
             txtCodigoBarras.setText("");
         }
         enfocarCampoCodigoBarras();
     }
 
-    private void seleccionarProductoDesdeLista() {
-        List<Producto> catalogo = controlador.obtenerCatalogoProductos();
+    private void seleccionarProductoDesdeLista(String filtroInicial) {
+        final List<Producto> catalogo = controlador.obtenerCatalogoProductos();
         if (catalogo.isEmpty()) {
             JOptionPane.showMessageDialog(this,
-                    "El catálogo está vacío. Primero registre productos en la sección 'Subir y Gestionar Productos'.");
+                    "El catálogo está vacío. Primero registre productos en 'Subir y Gestionar Productos'.");
             enfocarCampoCodigoBarras();
             return;
         }
@@ -548,41 +735,36 @@ public class VentanaNuevaVenta extends JPanel {
         Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
         final JDialog dialogo = new JDialog(
                 ventanaPadre,
-                "Búsqueda Rápida de Producto en Catálogo",
+                "Búsqueda Rápida de Producto",
                 JDialog.ModalityType.APPLICATION_MODAL
         );
-        dialogo.setSize(820, 520);
-        dialogo.setMinimumSize(new Dimension(680, 420));
-        dialogo.setLocationRelativeTo(this);
-        dialogo.setLayout(new BorderLayout(10, 10));
+        dialogo.setLayout(new BorderLayout(8, 8));
         dialogo.getContentPane().setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
-        // Panel superior con buscador en tiempo real por nombre
         JPanel panelBuscador = new JPanel(new BorderLayout(10, 6));
         panelBuscador.setBackground(Color.WHITE);
         panelBuscador.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createEmptyBorder(10, 14, 0, 14),
                 BorderFactory.createCompoundBorder(
                         BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
-                        BorderFactory.createEmptyBorder(10, 12, 10, 12)
+                        BorderFactory.createEmptyBorder(8, 12, 8, 12)
                 )
         ));
 
-        JLabel lblBuscar = new JLabel("Buscar por nombre:");
+        JLabel lblBuscar = new JLabel("Buscar producto:");
         lblBuscar.setFont(EstiloUI.FUENTE_SUBTITULO);
         lblBuscar.setForeground(EstiloUI.COLOR_ENCABEZADO);
 
-        final JTextField txtBuscarCatalogo = new JTextField();
-        txtBuscarCatalogo.setFont(EstiloUI.FUENTE_CAMPO);
-        txtBuscarCatalogo.setToolTipText("Escriba el nombre o parte del nombre del producto para filtrar en tiempo real");
+        final JTextField txtBuscarCatalogo = new JTextField(filtroInicial != null ? filtroInicial : "");
+        txtBuscarCatalogo.setFont(new Font("SansSerif", Font.BOLD, 17));
 
         panelBuscador.add(lblBuscar, BorderLayout.WEST);
         panelBuscador.add(txtBuscarCatalogo, BorderLayout.CENTER);
         dialogo.add(panelBuscador, BorderLayout.NORTH);
 
-        // Tabla de productos del catálogo
+        // Tabla limpia SIN mostrar códigos de barras al cajero
         String[] columnasCatalogo = new String[] {
-            "Código de Barras", "Nombre del Producto", "Categoría", "Precio ($)", "Stock Actual"
+            "Nombre del Producto", "Categoría", "Precio ($)", "Stock Disponible"
         };
         final DefaultTableModel modeloCatalogo = new DefaultTableModel(columnasCatalogo, 0) {
             @Override
@@ -595,49 +777,52 @@ public class VentanaNuevaVenta extends JPanel {
             Producto p = catalogo.get(i);
             String unidadPrecio = p.esProductoPesable() ? " / Kg" : " c/u";
             modeloCatalogo.addRow(new Object[] {
-                p.getCodigoBarras(),
                 p.getNombre(),
                 p.getCategoria(),
-                String.format("$ %.2f%s", p.getPrecioUnitario(), unidadPrecio),
+                String.format("$ %.2f%s", Double.valueOf(p.getPrecioUnitario()), unidadPrecio),
                 p.getStockFormateado()
             });
         }
 
         final JTable tablaCatalogo = new JTable(modeloCatalogo);
         EstiloUI.configurarTabla(tablaCatalogo);
+        tablaCatalogo.setRowHeight(34);
+        tablaCatalogo.setFont(new Font("SansSerif", Font.BOLD, 15));
+        tablaCatalogo.getColumnModel().getColumn(0).setPreferredWidth(390);
+        tablaCatalogo.getColumnModel().getColumn(1).setPreferredWidth(140);
+        tablaCatalogo.getColumnModel().getColumn(2).setPreferredWidth(135);
+        tablaCatalogo.getColumnModel().getColumn(3).setPreferredWidth(120);
         tablaCatalogo.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+
         final TableRowSorter<DefaultTableModel> sorter = new TableRowSorter<>(modeloCatalogo);
         tablaCatalogo.setRowSorter(sorter);
-        if (tablaCatalogo.getRowCount() > 0) {
-            tablaCatalogo.setRowSelectionInterval(0, 0);
-        }
 
         JScrollPane scrollCatalogo = new JScrollPane(tablaCatalogo);
+        scrollCatalogo.setPreferredSize(new Dimension(760, 320));
         scrollCatalogo.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createEmptyBorder(0, 14, 0, 14),
                 BorderFactory.createTitledBorder(
                         BorderFactory.createLineBorder(new Color(180, 190, 205), 1),
-                        " Seleccione el producto a agregar a la venta ")
+                        " Seleccione el producto (Enter o Doble Clic para agregar al carrito) ")
         ));
         dialogo.add(scrollCatalogo, BorderLayout.CENTER);
 
-        // Panel inferior con botones de acción
         JPanel panelBotones = new JPanel(new BorderLayout(10, 0));
         panelBotones.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelBotones.setBorder(BorderFactory.createEmptyBorder(4, 14, 12, 14));
+        panelBotones.setBorder(BorderFactory.createEmptyBorder(4, 14, 10, 14));
 
-        JLabel lblAyuda = new JLabel("Doble clic o Enter para agregar el producto seleccionado");
+        JLabel lblAyuda = new JLabel("Flecha Abajo / Arriba + Enter para cargar sin mouse");
         lblAyuda.setFont(new Font("SansSerif", Font.ITALIC, 13));
         lblAyuda.setForeground(Color.DARK_GRAY);
 
         JPanel panelAcciones = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         panelAcciones.setOpaque(false);
 
-        JButton btnCancelar = new JButton("Cancelar");
+        JButton btnCancelar = new JButton("Cancelar [ESC]");
         btnCancelar.setFont(EstiloUI.FUENTE_ETIQUETA);
         btnCancelar.setFocusPainted(false);
 
-        JButton btnSeleccionar = new JButton("Agregar a la Venta");
+        JButton btnSeleccionar = new JButton("Agregar a la Venta [ENTER]");
         btnSeleccionar.setFont(EstiloUI.FUENTE_ETIQUETA);
         btnSeleccionar.setBackground(EstiloUI.COLOR_BOTON_EXITO);
         btnSeleccionar.setForeground(Color.WHITE);
@@ -645,12 +830,11 @@ public class VentanaNuevaVenta extends JPanel {
 
         panelAcciones.add(btnCancelar);
         panelAcciones.add(btnSeleccionar);
-
-        panelBotones.add(lblAyuda, BorderLayout.WEST);
+        panelBotones.add(lblAyuda, BorderLayout.CENTER);
         panelBotones.add(panelAcciones, BorderLayout.EAST);
         dialogo.add(panelBotones, BorderLayout.SOUTH);
 
-        final String[] codigoSeleccionado = new String[1];
+        final Producto[] productoElegido = new Producto[1];
 
         Runnable confirmarSeleccion = () -> {
             int filaVista = tablaCatalogo.getSelectedRow();
@@ -658,15 +842,11 @@ public class VentanaNuevaVenta extends JPanel {
                 filaVista = 0;
             }
             if (filaVista < 0) {
-                JOptionPane.showMessageDialog(dialogo,
-                        "No hay ningún producto seleccionado para agregar.",
-                        "Sin selección", JOptionPane.WARNING_MESSAGE);
                 return;
             }
             int filaModelo = tablaCatalogo.convertRowIndexToModel(filaVista);
-            Object valCodigo = modeloCatalogo.getValueAt(filaModelo, 0);
-            if (valCodigo != null) {
-                codigoSeleccionado[0] = valCodigo.toString().trim();
+            if (filaModelo >= 0 && filaModelo < catalogo.size()) {
+                productoElegido[0] = catalogo.get(filaModelo);
             }
             dialogo.dispose();
         };
@@ -676,42 +856,31 @@ public class VentanaNuevaVenta extends JPanel {
             if (texto.isEmpty()) {
                 sorter.setRowFilter(null);
             } else {
-                sorter.setRowFilter(RowFilter.regexFilter("(?i)" + Pattern.quote(texto), 1));
+                sorter.setRowFilter(RowFilter.regexFilter("(?i)" + Pattern.quote(texto), 0, 1));
             }
             if (tablaCatalogo.getRowCount() > 0) {
                 tablaCatalogo.setRowSelectionInterval(0, 0);
             }
         };
 
+        aplicarFiltroCatalogo.run();
+
         txtBuscarCatalogo.getDocument().addDocumentListener(new DocumentListener() {
-            @Override
-            public void insertUpdate(DocumentEvent e) {
-                aplicarFiltroCatalogo.run();
-            }
-
-            @Override
-            public void removeUpdate(DocumentEvent e) {
-                aplicarFiltroCatalogo.run();
-            }
-
-            @Override
-            public void changedUpdate(DocumentEvent e) {
-                aplicarFiltroCatalogo.run();
-            }
+            @Override public void insertUpdate(DocumentEvent e) { aplicarFiltroCatalogo.run(); }
+            @Override public void removeUpdate(DocumentEvent e) { aplicarFiltroCatalogo.run(); }
+            @Override public void changedUpdate(DocumentEvent e) { aplicarFiltroCatalogo.run(); }
         });
 
         txtBuscarCatalogo.addKeyListener(new KeyAdapter() {
             @Override
             public void keyPressed(KeyEvent e) {
-                if (e.getKeyCode() == KeyEvent.VK_ENTER) {
-                    if (tablaCatalogo.getRowCount() > 0) {
-                        confirmarSeleccion.run();
-                    }
+                if (e.getKeyCode() == KeyEvent.VK_ENTER && tablaCatalogo.getRowCount() > 0) {
+                    confirmarSeleccion.run();
                 } else if (e.getKeyCode() == KeyEvent.VK_DOWN && tablaCatalogo.getRowCount() > 0) {
                     tablaCatalogo.requestFocusInWindow();
-                    if (tablaCatalogo.getSelectedRow() < 0) {
-                        tablaCatalogo.setRowSelectionInterval(0, 0);
-                    }
+                    int sel = tablaCatalogo.getSelectedRow();
+                    int sig = Math.min(tablaCatalogo.getRowCount() - 1, Math.max(0, sel + 1));
+                    tablaCatalogo.setRowSelectionInterval(sig, sig);
                 }
             }
         });
@@ -735,27 +904,11 @@ public class VentanaNuevaVenta extends JPanel {
             }
         });
 
-        btnSeleccionar.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                confirmarSeleccion.run();
-            }
-        });
-
-        btnCancelar.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                dialogo.dispose();
-            }
-        });
+        btnSeleccionar.addActionListener(e -> confirmarSeleccion.run());
+        btnCancelar.addActionListener(e -> dialogo.dispose());
 
         dialogo.getRootPane().registerKeyboardAction(
-                new ActionListener() {
-                    @Override
-                    public void actionPerformed(ActionEvent e) {
-                        dialogo.dispose();
-                    }
-                },
+                e -> dialogo.dispose(),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
                 JComponent.WHEN_IN_FOCUSED_WINDOW
         );
@@ -763,15 +916,18 @@ public class VentanaNuevaVenta extends JPanel {
         dialogo.addWindowListener(new WindowAdapter() {
             @Override
             public void windowOpened(WindowEvent e) {
-                SwingUtilities.invokeLater(() -> txtBuscarCatalogo.requestFocusInWindow());
+                SwingUtilities.invokeLater(() -> {
+                    txtBuscarCatalogo.requestFocusInWindow();
+                    txtBuscarCatalogo.setCaretPosition(txtBuscarCatalogo.getText().length());
+                });
             }
         });
 
+        EstiloUI.ajustarDialogoAPantalla(dialogo, this, 820, 500, 640, 380);
         dialogo.setVisible(true);
 
-        if (codigoSeleccionado[0] != null && !codigoSeleccionado[0].isEmpty()) {
-            txtCodigoBarras.setText(codigoSeleccionado[0]);
-            procesarEscaneoActual();
+        if (productoElegido[0] != null) {
+            agregarProductoEncontradoAlCarrito(productoElegido[0]);
         } else {
             enfocarCampoCodigoBarras();
         }
@@ -780,16 +936,16 @@ public class VentanaNuevaVenta extends JPanel {
     private void cambiarCantidadOMontoSeleccionado() {
         int fila = tablaVenta.getSelectedRow();
         if (fila < 0) {
-            JOptionPane.showMessageDialog(this, "Seleccione primero un renglón en la tabla de la venta actual.");
+            JOptionPane.showMessageDialog(this, "Seleccione primero un producto en la tabla de la venta actual.");
             enfocarCampoCodigoBarras();
             return;
         }
         DetalleVenta det = controlador.getVentaEnCurso().getDetalles().get(fila);
         String prompt = det.esItemPorPeso()
-                ? "Ingrese el nuevo MONTO EN PESOS ($) que pagará el cliente por '" + det.getNombreProducto() + "':"
+                ? "Ingrese el nuevo MONTO EN PESOS ($) para '" + det.getNombreProducto() + "':"
                 : "Ingrese la nueva cantidad de UNIDADES para '" + det.getNombreProducto() + "':";
         String valorInicial = det.esItemPorPeso()
-                ? String.format("%.2f", det.getSubtotal()).replace(",", ".")
+                ? String.format("%.2f", Double.valueOf(det.getSubtotal())).replace(",", ".")
                 : String.valueOf(det.getCantidad());
 
         String entrada = JOptionPane.showInputDialog(this, prompt, valorInicial);
@@ -797,6 +953,7 @@ public class VentanaNuevaVenta extends JPanel {
             try {
                 double nuevoValor = Double.parseDouble(entrada.trim().replace("$", "").replace(",", "."));
                 String rta = controlador.modificarRenglonVenta(fila, nuevoValor);
+                lblEstadoEscaneo.setForeground(rta.startsWith("OK:") ? new Color(46, 125, 50) : EstiloUI.COLOR_BOTON_PELIGRO);
                 lblEstadoEscaneo.setText(rta);
                 actualizarVistaVenta();
             } catch (NumberFormatException ex) {
@@ -814,7 +971,8 @@ public class VentanaNuevaVenta extends JPanel {
             return;
         }
         controlador.quitarRenglonDeVenta(fila);
-        lblEstadoEscaneo.setText("Producto quitado del subticket actual.");
+        lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_NEUTRO);
+        lblEstadoEscaneo.setText("Producto quitado del ticket actual.");
         actualizarVistaVenta();
         enfocarCampoCodigoBarras();
     }
@@ -826,12 +984,13 @@ public class VentanaNuevaVenta extends JPanel {
         }
         int confirmar = JOptionPane.showConfirmDialog(
                 this,
-                "¿Está seguro de vaciar todos los productos escaneados en esta venta?",
-                "Confirmar Cancelación",
+                "¿Desea vaciar todos los productos cargados en este carrito?",
+                "Confirmar Vaciar Carrito",
                 JOptionPane.YES_NO_OPTION);
         if (confirmar == JOptionPane.YES_OPTION) {
             controlador.iniciarNuevaVenta();
-            lblEstadoEscaneo.setText("Venta reiniciada. Puede comenzar a escanear para un nuevo cliente.");
+            lblEstadoEscaneo.setForeground(new Color(25, 118, 210));
+            lblEstadoEscaneo.setText("Carrito vaciado. Listo para una nueva venta.");
             actualizarVistaVenta();
         }
         enfocarCampoCodigoBarras();
@@ -840,7 +999,7 @@ public class VentanaNuevaVenta extends JPanel {
     private void cobrarYFinalizar() {
         Venta actual = controlador.getVentaEnCurso();
         if (actual.getDetalles().isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Escanee al menos un producto antes de cerrar la venta.");
+            JOptionPane.showMessageDialog(this, "Agregue al menos un producto antes de cobrar.");
             enfocarCampoCodigoBarras();
             return;
         }
@@ -853,7 +1012,7 @@ public class VentanaNuevaVenta extends JPanel {
             ClienteDeudor cli = (ClienteDeudor) cmbClienteDeudor.getSelectedItem();
             if (cli == null) {
                 int rta = JOptionPane.showConfirmDialog(this,
-                        "Para registrar una venta al FIADO debe asociarla obligatoriamente a un Cliente.\n"
+                        "Para registrar una venta al FIADO debe asociarla a un Cliente.\n"
                         + "¿Desea dar de alta un nuevo cliente ahora mismo?",
                         "Cliente Requerido para Fiado",
                         JOptionPane.YES_NO_OPTION);
@@ -890,11 +1049,9 @@ public class VentanaNuevaVenta extends JPanel {
             JOptionPane.showMessageDialog(
                     this,
                     "¡Cobro Aprobado!\n\n"
-                    + "El pago con QR de Mercado Pago por $ " + String.format("%.2f", actual.getMontoTotal())
-                    + " fue acreditado exitosamente.\n"
-                    + detalleAprobacion + "\n\n"
-                    + "A continuación se guardará el ticket y se descontará el stock en la base de datos.",
-                    "Cobro Aprobado",
+                    + "Pago acreditado por $ " + String.format("%.2f", Double.valueOf(actual.getMontoTotal())) + "\n"
+                    + detalleAprobacion,
+                    "Cobro QR Acreditado",
                     JOptionPane.INFORMATION_MESSAGE
             );
 
@@ -904,118 +1061,343 @@ public class VentanaNuevaVenta extends JPanel {
         Venta cerrada = controlador.confirmarYFinalizarVenta(medioPago, idClienteSeleccionado);
         if (cerrada != null) {
             mostrarComprobanteTicket(cerrada);
+            if ("FIADO".equalsIgnoreCase(medioPago)) {
+                cmbMetodoPago.setSelectedItem("EFECTIVO");
+            }
             lblEstadoEscaneo.setForeground(new Color(46, 125, 50));
             lblEstadoEscaneo.setText("Último Ticket N° " + cerrada.getIdVenta() + " (" + cerrada.getMetodoPago()
-                    + ") registrado por $" + String.format("%.2f", cerrada.getMontoTotal()) + ".");
+                    + ") registrado por $" + String.format("%.2f", Double.valueOf(cerrada.getMontoTotal())) + ".");
             recargarComboClientesDeudores();
             actualizarVistaVenta();
         } else {
             JOptionPane.showMessageDialog(this,
-                    "No se pudo completar la transacción SQL (Rollback ejecutado). Verifique el stock disponible.",
+                    "No se pudo completar la venta (Rollback ejecutado). Verifique el stock disponible.",
                     "Error Transaccional SQL", JOptionPane.ERROR_MESSAGE);
         }
         enfocarCampoCodigoBarras();
     }
 
+    private String truncarInteligente(String texto, int anchoMax) {
+        if (texto == null) {
+            return "";
+        }
+        String limpio = texto.trim();
+        if (limpio.length() <= anchoMax) {
+            return limpio;
+        }
+        return limpio.substring(0, Math.max(1, anchoMax - 3)) + "...";
+    }
+
     private void mostrarComprobanteTicket(Venta cerrada) {
         StringBuilder ticket = new StringBuilder();
-        ticket.append("==================================================================\n");
-        ticket.append("          PUNTO DE VENTA — COMPROBANTE DE VENTA N° ").append(cerrada.getIdVenta()).append("\n");
-        ticket.append("==================================================================\n");
-        ticket.append("Fecha y Hora   : ").append(cerrada.getFechaHora().toString()).append("\n");
+        String fechaFmt = cerrada.getFechaHora() != null
+                ? cerrada.getFechaHora().toLocalDateTime().format(FMT_FECHA_HORA)
+                : "";
+        ticket.append("====================================================================\n");
+        ticket.append("            COMPROBANTE INTERNO DE VENTA — TICKET N° ").append(cerrada.getIdVenta()).append("\n");
+        ticket.append("====================================================================\n");
+        ticket.append("Fecha y Hora   : ").append(fechaFmt).append("\n");
         ticket.append("Medio de Pago  : ").append(cerrada.getMetodoPago()).append("\n");
         ticket.append("Estado de Pago : ").append(cerrada.getEstadoPago()).append("\n");
         if (cerrada.getReferenciaExternaMP() != null && !cerrada.getReferenciaExternaMP().isEmpty()) {
             ticket.append("Ref. MercadoPago: ").append(cerrada.getReferenciaExternaMP()).append("\n");
         }
         if (cerrada.getIdCliente() != null) {
-            ticket.append("Cliente Deudor : ").append(cerrada.getNombreCliente())
-                  .append(" (ID #").append(cerrada.getIdCliente()).append(")\n");
+            ticket.append("Cliente (Fiado): ").append(cerrada.getNombreCliente()).append("\n");
         }
-        ticket.append("------------------------------------------------------------------\n");
-        ticket.append(String.format("%-13s %-25s %12s %12s\n", "CÓDIGO", "ARTÍCULO", "CANT/PESO", "SUBTOTAL"));
-        ticket.append("------------------------------------------------------------------\n");
+        ticket.append("--------------------------------------------------------------------\n");
+        ticket.append(String.format("%-40s %12s %12s\n", "PRODUCTO", "CANT/PESO", "SUBTOTAL"));
+        ticket.append("--------------------------------------------------------------------\n");
 
         List<DetalleVenta> itemsVendidos = cerrada.getDetalles();
         for (int i = 0; i < itemsVendidos.size(); i++) {
             DetalleVenta d = itemsVendidos.get(i);
-            String nomCorto = d.getNombreProducto();
-            if (nomCorto.length() > 25) {
-                nomCorto = nomCorto.substring(0, 25);
-            }
+            String nomLegible = truncarInteligente(d.getNombreProducto(), 40);
             String cantTexto = d.esItemPorPeso()
-                    ? String.format("%.3fKg(%dg)", d.getKilosVendidos(), d.getGramosVendidos())
+                    ? String.format("%.3fKg(%dg)", Double.valueOf(d.getKilosVendidos()), Integer.valueOf(d.getGramosVendidos()))
                     : (d.getCantidad() + " u.");
-            ticket.append(String.format("%-13s %-25s %12s $%11.2f\n",
-                    d.getCodigoBarras(), nomCorto, cantTexto, d.getSubtotal()));
+            ticket.append(String.format("%-40s %12s $%11.2f\n",
+                    nomLegible, cantTexto, Double.valueOf(d.getSubtotal())));
             if (d.tieneDescuentoAplicado()) {
-                ticket.append(String.format("   -> Descuento %.0f%% (%s): -$%.2f aplicado en subtotal\n",
-                        d.getPorcentajeDescuento(), d.getCategoria(), d.getMontoDescuento()));
+                ticket.append(String.format("   -> Descuento %.0f%% (%s): -$%.2f aplicado\n",
+                        Double.valueOf(d.getPorcentajeDescuento()),
+                        d.getCategoria(),
+                        Double.valueOf(d.getMontoDescuento())));
             }
         }
-        ticket.append("------------------------------------------------------------------\n");
-        ticket.append(String.format("MONTO TOTAL DEL TICKET : $ %.2f\n", cerrada.getMontoTotal()));
+        ticket.append("--------------------------------------------------------------------\n");
+        ticket.append(String.format("MONTO TOTAL DEL TICKET : $ %.2f\n", Double.valueOf(cerrada.getMontoTotal())));
         if ("PENDIENTE_PAGO".equals(cerrada.getEstadoPago())) {
-            ticket.append(String.format("SALDO PENDIENTE (FIADO): $ %.2f\n", cerrada.getSaldoPendiente()));
-            ticket.append("(El ticket quedó registrado como PENDIENTE DE PAGO en Cuenta Corriente)\n");
-        } else {
-            ticket.append("ESTADO: COBRADO Y STOCK DESCONTADO TRANSACCIONALMENTE\n");
+            ticket.append(String.format("SALDO EN CUENTA FIADO  : $ %.2f\n", Double.valueOf(cerrada.getSaldoPendiente())));
         }
-        ticket.append("==================================================================\n");
+        ticket.append("====================================================================\n");
 
-        JTextArea areaTicket = new JTextArea(ticket.toString(), 20, 66);
+        JTextArea areaTicket = new JTextArea(ticket.toString(), 15, 66);
         areaTicket.setEditable(false);
-        areaTicket.setFont(new Font("Monospaced", Font.PLAIN, 13));
+        areaTicket.setFont(new Font("Monospaced", Font.BOLD, 13));
         JOptionPane.showMessageDialog(this, new JScrollPane(areaTicket),
-                "Venta N° " + cerrada.getIdVenta() + " Registrada (" + cerrada.getMetodoPago() + ")",
+                "Ticket N° " + cerrada.getIdVenta() + " Registrado (" + cerrada.getMetodoPago() + ")",
                 JOptionPane.INFORMATION_MESSAGE);
     }
 
-    private void mostrarHistorialTicketsEmitidos() {
-        List<Venta> ultimas = controlador.obtenerUltimasVentas(20);
-        if (ultimas.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Aún no hay ventas registradas en la base de datos.");
-            enfocarCampoCodigoBarras();
-            return;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < ultimas.size(); i++) {
-            Venta v = ultimas.get(i);
-            sb.append("TICKET #").append(v.getIdVenta())
-              .append(" | Fecha: ").append(v.getFechaHora())
-              .append(" | Medio: ").append(v.getMetodoPago())
-              .append(" | Estado: ").append(v.getEstadoPago());
-            if (v.getReferenciaExternaMP() != null && !v.getReferenciaExternaMP().isEmpty()) {
-                sb.append(" [Ref MP: ").append(v.getReferenciaExternaMP()).append("]");
-            }
-            if (v.getNombreCliente() != null && !v.getNombreCliente().isEmpty()) {
-                sb.append(" (Cliente: ").append(v.getNombreCliente()).append(")");
-            }
-            sb.append(" | Total: $").append(String.format("%.2f", v.getMontoTotal()));
-            if (v.getSaldoPendiente() > 0) {
-                sb.append(" [Saldo Pendiente: $").append(String.format("%.2f", v.getSaldoPendiente())).append("]");
-            }
-            sb.append("\n");
+    /**
+     * Abre el buscador completo de Tickets por Fecha específica (sin límite de 20 registros),
+     * con controles en 2 filas claras y tamaño adaptado a pantallas de 14 pulgadas.
+     */
+    private void mostrarHistorialTicketsPorFecha() {
+        Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
+        final JDialog dialogo = new JDialog(
+                ventanaPadre,
+                "Consulta Completa de Tickets por Fecha",
+                JDialog.ModalityType.APPLICATION_MODAL
+        );
+        dialogo.setLayout(new BorderLayout(8, 8));
+        dialogo.getContentPane().setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
-            List<DetalleVenta> dets = v.getDetalles();
-            for (int j = 0; j < dets.size(); j++) {
-                DetalleVenta d = dets.get(j);
-                String cantInfo = d.esItemPorPeso()
-                        ? String.format("%.3f Kg / %d gr ($%.2f /Kg)",
-                                d.getKilosVendidos(), d.getGramosVendidos(), d.getPrecioUnitarioHistorico())
-                        : (d.getCantidad() + " u. ($" + String.format("%.2f", d.getPrecioUnitarioHistorico()) + " c/u)");
-                sb.append("   -> [").append(d.getCodigoBarras()).append("] ")
-                  .append(d.getNombreProducto()).append(" | ").append(cantInfo)
-                  .append(" = $").append(String.format("%.2f", d.getSubtotal())).append("\n");
+        // Barra superior en 2 filas para evitar colisión entre el combo de Medio y el Total del día
+        JPanel panelControles = new JPanel(new GridLayout(2, 1, 0, 4));
+        panelControles.setBackground(Color.WHITE);
+        panelControles.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createEmptyBorder(8, 12, 0, 12),
+                BorderFactory.createCompoundBorder(
+                        BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PRIMARIO, 2),
+                        BorderFactory.createEmptyBorder(8, 12, 8, 12)
+                )
+        ));
+
+        JPanel filaFechaYResumen = new JPanel(new BorderLayout(10, 0));
+        filaFechaYResumen.setOpaque(false);
+
+        JPanel panelNavegacionFecha = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        panelNavegacionFecha.setOpaque(false);
+
+        JLabel lblFecha = new JLabel("Fecha:");
+        lblFecha.setFont(EstiloUI.FUENTE_SUBTITULO);
+
+        JButton btnDiaAnterior = new JButton("◀ Día Ant.");
+        btnDiaAnterior.setFont(EstiloUI.FUENTE_ETIQUETA);
+
+        final SpinnerDateModel dateModel = new SpinnerDateModel(new Date(), null, null, Calendar.DAY_OF_MONTH);
+        final JSpinner spnFecha = new JSpinner(dateModel);
+        JSpinner.DateEditor editorFecha = new JSpinner.DateEditor(spnFecha, "dd/MM/yyyy");
+        spnFecha.setEditor(editorFecha);
+        spnFecha.setFont(new Font("SansSerif", Font.BOLD, 16));
+        spnFecha.setPreferredSize(new Dimension(130, 34));
+
+        JButton btnDiaSiguiente = new JButton("Día Sig. ▶");
+        btnDiaSiguiente.setFont(EstiloUI.FUENTE_ETIQUETA);
+
+        JButton btnHoy = new JButton("Hoy");
+        btnHoy.setFont(EstiloUI.FUENTE_ETIQUETA);
+        btnHoy.setBackground(EstiloUI.COLOR_BOTON_PRIMARIO);
+        btnHoy.setForeground(Color.WHITE);
+        btnHoy.setFocusPainted(false);
+
+        panelNavegacionFecha.add(lblFecha);
+        panelNavegacionFecha.add(btnDiaAnterior);
+        panelNavegacionFecha.add(spnFecha);
+        panelNavegacionFecha.add(btnDiaSiguiente);
+        panelNavegacionFecha.add(btnHoy);
+
+        final JLabel lblResumenDia = new JLabel("Tickets: 0  |  Total: $ 0.00", SwingConstants.RIGHT);
+        lblResumenDia.setFont(new Font("SansSerif", Font.BOLD, 16));
+        lblResumenDia.setForeground(new Color(27, 94, 32));
+
+        filaFechaYResumen.add(panelNavegacionFecha, BorderLayout.WEST);
+        filaFechaYResumen.add(lblResumenDia, BorderLayout.EAST);
+
+        JPanel filaFiltroMedio = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        filaFiltroMedio.setOpaque(false);
+        JLabel lblMedioFiltro = new JLabel("Filtrar por Medio de Pago:");
+        lblMedioFiltro.setFont(EstiloUI.FUENTE_ETIQUETA);
+        final JComboBox<String> cmbFiltroMedio = new JComboBox<>(new String[] {
+            "TODOS", "EFECTIVO", "MERCADO PAGO QR", "TARJETA DE DÉBITO/CREDITO", "TRANSFERENCIA", "FIADO"
+        });
+        cmbFiltroMedio.setFont(new Font("SansSerif", Font.BOLD, 14));
+        filaFiltroMedio.add(lblMedioFiltro);
+        filaFiltroMedio.add(cmbFiltroMedio);
+
+        panelControles.add(filaFechaYResumen);
+        panelControles.add(filaFiltroMedio);
+        dialogo.add(panelControles, BorderLayout.NORTH);
+
+        // Tabla superior: Todos los tickets del día seleccionado (sin límite)
+        String[] colsTickets = new String[] {
+            "Ticket #", "Hora", "Ítems", "Medio de Pago", "Estado / Cliente", "Ref. Mercado Pago", "Monto Total ($)"
+        };
+        final DefaultTableModel modeloTicketsDia = new DefaultTableModel(colsTickets, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
             }
-            sb.append("--------------------------------------------------------------------------------\n");
-        }
-        JTextArea area = new JTextArea(sb.toString(), 22, 76);
-        area.setEditable(false);
-        area.setFont(new Font("Monospaced", Font.PLAIN, 13));
-        JOptionPane.showMessageDialog(this, new JScrollPane(area),
-                "Historial de Tickets Emitidos y Cobros QR",
-                JOptionPane.INFORMATION_MESSAGE);
+        };
+        final JTable tablaTicketsDia = new JTable(modeloTicketsDia);
+        EstiloUI.configurarTabla(tablaTicketsDia);
+        tablaTicketsDia.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        tablaTicketsDia.getColumnModel().getColumn(0).setPreferredWidth(80);
+        tablaTicketsDia.getColumnModel().getColumn(1).setPreferredWidth(90);
+        tablaTicketsDia.getColumnModel().getColumn(2).setPreferredWidth(65);
+        tablaTicketsDia.getColumnModel().getColumn(3).setPreferredWidth(165);
+        tablaTicketsDia.getColumnModel().getColumn(4).setPreferredWidth(210);
+        tablaTicketsDia.getColumnModel().getColumn(5).setPreferredWidth(155);
+        tablaTicketsDia.getColumnModel().getColumn(6).setPreferredWidth(130);
+
+        JScrollPane scrollTickets = new JScrollPane(tablaTicketsDia);
+        scrollTickets.setPreferredSize(new Dimension(860, 210));
+        scrollTickets.setBorder(BorderFactory.createTitledBorder(
+                " 1. Todos los Tickets Registrados en la Fecha Seleccionada (Sin límite de cantidad) "));
+
+        // Tabla inferior: Renglones del ticket marcado (sin códigos de barras)
+        String[] colsDetalles = new String[] {
+            "#", "Producto Vendido", "Cantidad / Peso", "Precio Base ($)", "Subtotal ($)"
+        };
+        final DefaultTableModel modeloDetallesTicket = new DefaultTableModel(colsDetalles, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        final JTable tablaDetallesTicket = new JTable(modeloDetallesTicket);
+        EstiloUI.configurarTabla(tablaDetallesTicket);
+        tablaDetallesTicket.setFont(new Font("SansSerif", Font.BOLD, 14));
+        tablaDetallesTicket.getColumnModel().getColumn(0).setPreferredWidth(45);
+        tablaDetallesTicket.getColumnModel().getColumn(1).setPreferredWidth(450);
+        tablaDetallesTicket.getColumnModel().getColumn(2).setPreferredWidth(140);
+        tablaDetallesTicket.getColumnModel().getColumn(3).setPreferredWidth(130);
+        tablaDetallesTicket.getColumnModel().getColumn(4).setPreferredWidth(130);
+
+        JScrollPane scrollDetalles = new JScrollPane(tablaDetallesTicket);
+        scrollDetalles.setPreferredSize(new Dimension(860, 150));
+        scrollDetalles.setBorder(BorderFactory.createTitledBorder(
+                " 2. Productos incluidos en el Ticket Seleccionado "));
+
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, scrollTickets, scrollDetalles);
+        split.setResizeWeight(0.56);
+        split.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
+        dialogo.add(split, BorderLayout.CENTER);
+
+        JPanel panelPie = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 6));
+        panelPie.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
+        JButton btnCerrar = new JButton("Cerrar [ESC]");
+        btnCerrar.setFont(EstiloUI.FUENTE_ETIQUETA);
+        btnCerrar.addActionListener(e -> dialogo.dispose());
+        panelPie.add(btnCerrar);
+        dialogo.add(panelPie, BorderLayout.SOUTH);
+
+        final List<Venta> ticketsFiltradosEnTabla = new ArrayList<>();
+
+        Runnable cargarDetallesSeleccion = () -> {
+            modeloDetallesTicket.setRowCount(0);
+            int fila = tablaTicketsDia.getSelectedRow();
+            if (fila < 0 || fila >= ticketsFiltradosEnTabla.size()) {
+                return;
+            }
+            Venta v = ticketsFiltradosEnTabla.get(fila);
+            List<DetalleVenta> dets = v.getDetalles();
+            for (int i = 0; i < dets.size(); i++) {
+                DetalleVenta d = dets.get(i);
+                String cantInfo = d.esItemPorPeso()
+                        ? String.format("%.3f Kg (%d gr)", Double.valueOf(d.getKilosVendidos()), Integer.valueOf(d.getGramosVendidos()))
+                        : (d.getCantidad() + " u.");
+                String precioTxt = d.esItemPorPeso()
+                        ? String.format("$ %.2f /Kg", Double.valueOf(d.getPrecioUnitarioHistorico()))
+                        : String.format("$ %.2f c/u", Double.valueOf(d.getPrecioUnitarioHistorico()));
+                modeloDetallesTicket.addRow(new Object[] {
+                    Integer.valueOf(i + 1),
+                    d.getNombreProducto(),
+                    cantInfo,
+                    precioTxt,
+                    String.format("$ %.2f", Double.valueOf(d.getSubtotal()))
+                });
+            }
+        };
+
+        Runnable consultarTicketsFecha = () -> {
+            Date dateVal = dateModel.getDate();
+            LocalDate fechaElegida = Instant.ofEpochMilli(dateVal.getTime())
+                    .atZone(ZoneId.systemDefault())
+                    .toLocalDate();
+            String filtroMedio = cmbFiltroMedio.getSelectedItem() != null
+                    ? cmbFiltroMedio.getSelectedItem().toString()
+                    : "TODOS";
+
+            List<Venta> todasDelDia = controlador.obtenerVentasPorFecha(fechaElegida);
+            ticketsFiltradosEnTabla.clear();
+            modeloTicketsDia.setRowCount(0);
+            modeloDetallesTicket.setRowCount(0);
+
+            BigDecimal sumaDia = MonedaUtil.CERO_MONEDA;
+            for (int i = 0; i < todasDelDia.size(); i++) {
+                Venta v = todasDelDia.get(i);
+                if (!"TODOS".equalsIgnoreCase(filtroMedio)
+                        && !filtroMedio.equalsIgnoreCase(v.getMetodoPago())) {
+                    continue;
+                }
+                ticketsFiltradosEnTabla.add(v);
+                sumaDia = sumaDia.add(v.getMontoTotalDecimal());
+
+                String horaTxt = v.getFechaHora() != null
+                        ? v.getFechaHora().toLocalDateTime().format(FMT_SOLO_HORA)
+                        : "";
+                String estadoCliente = v.getEstadoPago();
+                if (v.getNombreCliente() != null && !v.getNombreCliente().isEmpty()) {
+                    estadoCliente = v.getNombreCliente() + " (" + v.getEstadoPago() + ")";
+                }
+                modeloTicketsDia.addRow(new Object[] {
+                    "#" + v.getIdVenta(),
+                    horaTxt,
+                    Integer.valueOf(v.getCantidadItems()),
+                    v.getMetodoPago(),
+                    estadoCliente,
+                    v.getReferenciaExternaMP(),
+                    String.format("$ %.2f", Double.valueOf(v.getMontoTotal()))
+                });
+            }
+
+            lblResumenDia.setText(String.format(
+                    "Fecha %s: %d ticket(s)  |  Total: $ %.2f",
+                    fechaElegida.format(FMT_SOLO_FECHA),
+                    Integer.valueOf(ticketsFiltradosEnTabla.size()),
+                    Double.valueOf(sumaDia.doubleValue())));
+
+            if (!ticketsFiltradosEnTabla.isEmpty()) {
+                tablaTicketsDia.setRowSelectionInterval(0, 0);
+                cargarDetallesSeleccion.run();
+            }
+        };
+
+        tablaTicketsDia.getSelectionModel().addListSelectionListener(e -> {
+            if (!e.getValueIsAdjusting()) {
+                cargarDetallesSeleccion.run();
+            }
+        });
+
+        spnFecha.addChangeListener(e -> consultarTicketsFecha.run());
+        cmbFiltroMedio.addActionListener(e -> consultarTicketsFecha.run());
+
+        btnDiaAnterior.addActionListener(e -> {
+            LocalDate actual = Instant.ofEpochMilli(dateModel.getDate().getTime())
+                    .atZone(ZoneId.systemDefault()).toLocalDate().minusDays(1);
+            dateModel.setValue(Date.from(actual.atStartOfDay(ZoneId.systemDefault()).toInstant()));
+        });
+
+        btnDiaSiguiente.addActionListener(e -> {
+            LocalDate actual = Instant.ofEpochMilli(dateModel.getDate().getTime())
+                    .atZone(ZoneId.systemDefault()).toLocalDate().plusDays(1);
+            dateModel.setValue(Date.from(actual.atStartOfDay(ZoneId.systemDefault()).toInstant()));
+        });
+
+        btnHoy.addActionListener(e -> dateModel.setValue(new Date()));
+
+        dialogo.getRootPane().registerKeyboardAction(
+                e -> dialogo.dispose(),
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW
+        );
+
+        consultarTicketsFecha.run();
+        EstiloUI.ajustarDialogoAPantalla(dialogo, this, 960, 580, 740, 440);
+        dialogo.setVisible(true);
         enfocarCampoCodigoBarras();
     }
 
@@ -1031,29 +1413,30 @@ public class VentanaNuevaVenta extends JPanel {
             String descripcionArticulo = d.getNombreProducto();
 
             if (d.esItemPorPeso()) {
-                cantOPeso = String.format("%.3f Kg (%d gr)", d.getKilosVendidos(), d.getGramosVendidos());
-                precioBaseTxt = String.format("$ %.2f / Kg", d.getPrecioUnitarioHistorico());
+                cantOPeso = String.format("%.3f Kg (%d gr)",
+                        Double.valueOf(d.getKilosVendidos()), Integer.valueOf(d.getGramosVendidos()));
+                precioBaseTxt = String.format("$ %.2f / Kg", Double.valueOf(d.getPrecioUnitarioHistorico()));
             } else {
                 cantOPeso = d.getCantidad() + " u.";
-                precioBaseTxt = String.format("$ %.2f c/u", d.getPrecioUnitarioHistorico());
+                precioBaseTxt = String.format("$ %.2f c/u", Double.valueOf(d.getPrecioUnitarioHistorico()));
                 if (d.tieneDescuentoAplicado()) {
-                    descripcionArticulo = String.format("%s [Dto. %.0f%%: -$ %.2f]",
-                            d.getNombreProducto(), d.getPorcentajeDescuento(), d.getMontoDescuento());
+                    descripcionArticulo = String.format("%s  [Promo -%.0f%%: -$ %.2f]",
+                            d.getNombreProducto(),
+                            Double.valueOf(d.getPorcentajeDescuento()),
+                            Double.valueOf(d.getMontoDescuento()));
                 }
             }
 
-            Object[] fila = new Object[] {
-                    Integer.valueOf(i + 1),
-                    d.getCodigoBarras(),
-                    descripcionArticulo,
-                    cantOPeso,
-                    precioBaseTxt,
-                    String.format("$ %.2f", d.getSubtotal())
-            };
-            modeloTabla.addRow(fila);
+            modeloTabla.addRow(new Object[] {
+                Integer.valueOf(i + 1),
+                descripcionArticulo,
+                cantOPeso,
+                precioBaseTxt,
+                String.format("$ %.2f", Double.valueOf(d.getSubtotal()))
+            });
         }
 
         lblCantidadUnidades.setText("Renglones: " + items.size() + " (" + actual.getCantidadItems() + " ítems)");
-        lblTotalPagar.setText(String.format("TOTAL: $ %.2f", actual.getMontoTotal()));
+        lblTotalPagar.setText(String.format("TOTAL: $ %.2f", Double.valueOf(actual.getMontoTotal())));
     }
 }

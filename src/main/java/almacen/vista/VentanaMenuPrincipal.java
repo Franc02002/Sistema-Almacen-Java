@@ -8,8 +8,7 @@ import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GridLayout;
-import java.awt.event.ActionEvent;
-import java.awt.event.ActionListener;
+import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.ArrayList;
@@ -23,11 +22,10 @@ import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 
 /**
- * Ventana Única Principal del Sistema de Gestión de Almacén y Punto de Venta (POS) v3.0.
- * Implementa navegación en ventana única (CardLayout) e integra:
- * - Venta de productos pesables por monto en pesos ($) con inferencia matemática de Kilos/Gramos.
- * - Cobros con QR Atendido de Mercado Pago (Instore Orders + Polling asíncrono con SwingWorker).
- * - Transacciones SQL atómicas (Commit/Rollback) para tickets y descuento fraccionario de inventario.
+ * Ventana Única Principal del Sistema de Gestión de Almacén y Punto de Venta (POS) v4.
+ * Calibrada automáticamente según el área útil de pantalla (getMaximumWindowBounds) para que
+ * en notebooks de 14 pulgadas (1366x768 o 1920x1080 con escalado 125%-150%) ninguna botonera
+ * quede oculta detrás de la barra de tareas de Windows.
  */
 public class VentanaMenuPrincipal extends JFrame {
 
@@ -61,9 +59,23 @@ public class VentanaMenuPrincipal extends JFrame {
 
     private void configurarVentana() {
         setTitle("Sistema Almacen v4");
-        setSize(1280, 780);
-        setMinimumSize(new Dimension(1024, 680));
+
+        Rectangle areaUtil = EstiloUI.obtenerAreaPantallaUtil();
+        int minAncho = Math.min(980, Math.max(820, areaUtil.width - 40));
+        int minAlto = Math.min(600, Math.max(520, areaUtil.height - 40));
+        setMinimumSize(new Dimension(minAncho, minAlto));
+
+        int anchoInicial = Math.min(1260, Math.max(minAncho, areaUtil.width - 20));
+        int altoInicial = Math.min(720, Math.max(minAlto, areaUtil.height - 20));
+        setSize(anchoInicial, altoInicial);
         setLocationRelativeTo(null);
+
+        // En pantallas compactas de notebooks (ej. 14" con 1366x768 o 1080p al 125%/150%),
+        // abre maximizada aprovechando el 100% del área útil sin tapar la barra de tareas.
+        if (areaUtil.width <= 1550 || areaUtil.height <= 840) {
+            setExtendedState(JFrame.MAXIMIZED_BOTH);
+        }
+
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         getContentPane().setBackground(EstiloUI.COLOR_FONDO_VENTANA);
         setLayout(new BorderLayout());
@@ -108,57 +120,55 @@ public class VentanaMenuPrincipal extends JFrame {
     }
 
     private JPanel construirPanelMenuPrincipal() {
-        JPanel panelMenu = new JPanel(new BorderLayout(18, 18));
+        JPanel panelMenu = new JPanel(new BorderLayout(14, 14));
         panelMenu.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
-        JPanel panelEncabezado = new JPanel(new BorderLayout(8, 8));
+        JPanel panelEncabezado = new JPanel(new BorderLayout(6, 6));
         panelEncabezado.setBackground(EstiloUI.COLOR_ENCABEZADO);
-        panelEncabezado.setBorder(BorderFactory.createEmptyBorder(24, 28, 24, 28));
+        panelEncabezado.setBorder(BorderFactory.createEmptyBorder(18, 24, 18, 24));
 
         JLabel lblTitulo = new JLabel("SISTEMA DE GESTIÓN Y PUNTO DE VENTA", SwingConstants.CENTER);
         lblTitulo.setFont(EstiloUI.FUENTE_TITULO_MENU);
         lblTitulo.setForeground(Color.WHITE);
 
-        JLabel lblSubtitulo = new JLabel(
-                "Despensa Saya",
-                SwingConstants.CENTER);
-        lblSubtitulo.setFont(new Font("SansSerif", Font.BOLD, 16));
+        JLabel lblSubtitulo = new JLabel("Despensa Saya", SwingConstants.CENTER);
+        lblSubtitulo.setFont(new Font("SansSerif", Font.BOLD, 15));
         lblSubtitulo.setForeground(new Color(207, 226, 243));
 
         panelEncabezado.add(lblTitulo, BorderLayout.NORTH);
         panelEncabezado.add(lblSubtitulo, BorderLayout.SOUTH);
         panelMenu.add(panelEncabezado, BorderLayout.NORTH);
 
-        JPanel panelCentral = new JPanel(new GridLayout(3, 2, 24, 24));
+        JPanel panelCentral = new JPanel(new GridLayout(3, 2, 18, 18));
         panelCentral.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelCentral.setBorder(BorderFactory.createEmptyBorder(12, 36, 12, 36));
+        panelCentral.setBorder(BorderFactory.createEmptyBorder(8, 28, 8, 28));
 
-        JButton btnNuevaVenta = EstiloUI.crearBotonGrande(
+        JButton btnNuevaVenta = EstiloUI.crearBotonTarjetaMenu(
                 "1. EMPEZAR NUEVA VENTA (CAJA / POS / QR)",
                 "Escanear unidades, calcular pesables por monto ($) y cobrar con QR Mercado Pago o Fiado",
                 EstiloUI.COLOR_BOTON_EXITO);
 
-        JButton btnCuentasCorrientes = EstiloUI.crearBotonGrande(
+        JButton btnCuentasCorrientes = EstiloUI.crearBotonTarjetaMenu(
                 "2. FIADOS (DEUDORES)",
                 "Ver deuda acumulada por cliente, tickets pendientes y registrar pagos parciales",
                 EstiloUI.COLOR_BOTON_MORADO);
 
-        JButton btnGestionProductos = EstiloUI.crearBotonGrande(
+        JButton btnGestionProductos = EstiloUI.crearBotonTarjetaMenu(
                 "3. SUBIR Y GESTIONAR PRODUCTOS",
                 "Registrar catálogo con código de barras, rubro (pesables $/Kg o unidades) y stock",
                 EstiloUI.COLOR_BOTON_PRIMARIO);
 
-        JButton btnCargaStock = EstiloUI.crearBotonGrande(
+        JButton btnCargaStock = EstiloUI.crearBotonTarjetaMenu(
                 "4. CARGAR STOCK (MANUAL O PLANILLA EXCEL)",
                 "Sumar unidades o kilos manualmente o importando un archivo Excel (.xlsx / .csv)",
                 EstiloUI.COLOR_BOTON_ADVERTENCIA);
 
-        JButton btnMetricas = EstiloUI.crearBotonGrande(
+        JButton btnMetricas = EstiloUI.crearBotonTarjetaMenu(
                 "5. MÉTRICAS Y REPORTES DE NEGOCIO",
-                "Recaudación diaria, semanal y mensual, fiado por cobrar y productos menos vendidos",
+                "Recaudación diaria, semanal y mensual, fiado por cobrar y rotación de productos",
                 EstiloUI.COLOR_BOTON_NEUTRO);
 
-        JButton btnSalir = EstiloUI.crearBotonGrande(
+        JButton btnSalir = EstiloUI.crearBotonTarjetaMenu(
                 "6. CERRAR SISTEMA DE FORMA SEGURA",
                 "Guarda los cambios en la base de datos SQL y cierra la aplicación",
                 EstiloUI.COLOR_BOTON_PELIGRO);
@@ -174,62 +184,29 @@ public class VentanaMenuPrincipal extends JFrame {
 
         JPanel panelPie = new JPanel(new BorderLayout());
         panelPie.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
-        panelPie.setBorder(BorderFactory.createEmptyBorder(4, 36, 16, 36));
-        JLabel lblPie = new JLabel(
-                "francocortes2002@gmail.com/2984664449");
-        lblPie.setFont(new Font("SansSerif", Font.BOLD, 14));
+        panelPie.setBorder(BorderFactory.createEmptyBorder(2, 28, 12, 28));
+        JLabel lblPie = new JLabel("francocortes2002@gmail.com/2984664449");
+        lblPie.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblPie.setForeground(Color.DARK_GRAY);
         panelPie.add(lblPie, BorderLayout.WEST);
         panelMenu.add(panelPie, BorderLayout.SOUTH);
 
-        btnNuevaVenta.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarVista(VISTA_NUEVA_VENTA);
-            }
-        });
+        btnNuevaVenta.addActionListener(e -> mostrarVista(VISTA_NUEVA_VENTA));
+        btnCuentasCorrientes.addActionListener(e -> mostrarVista(VISTA_CUENTAS_CORRIENTES));
+        btnGestionProductos.addActionListener(e -> mostrarVista(VISTA_GESTION_PRODUCTOS));
+        btnCargaStock.addActionListener(e -> mostrarVista(VISTA_CARGA_STOCK));
+        btnMetricas.addActionListener(e -> mostrarVista(VISTA_METRICAS));
 
-        btnCuentasCorrientes.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarVista(VISTA_CUENTAS_CORRIENTES);
-            }
-        });
-
-        btnGestionProductos.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarVista(VISTA_GESTION_PRODUCTOS);
-            }
-        });
-
-        btnCargaStock.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarVista(VISTA_CARGA_STOCK);
-            }
-        });
-
-        btnMetricas.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mostrarVista(VISTA_METRICAS);
-            }
-        });
-
-        btnSalir.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                int confirmar = JOptionPane.showConfirmDialog(
-                        VentanaMenuPrincipal.this,
-                        "¿Desea cerrar el Sistema de Gestión de Almacén?",
-                        "Confirmar Salida",
-                        JOptionPane.YES_NO_OPTION);
-                if (confirmar == JOptionPane.YES_OPTION) {
-                    ConexionBD.cerrarConexion();
-                    dispose();
-                    System.exit(0);
-                }
+        btnSalir.addActionListener(e -> {
+            int confirmar = JOptionPane.showConfirmDialog(
+                    VentanaMenuPrincipal.this,
+                    "¿Desea cerrar el Sistema de Gestión de Almacén?",
+                    "Confirmar Salida",
+                    JOptionPane.YES_NO_OPTION);
+            if (confirmar == JOptionPane.YES_OPTION) {
+                ConexionBD.cerrarConexion();
+                dispose();
+                System.exit(0);
             }
         });
 

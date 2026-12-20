@@ -7,6 +7,7 @@ import almacen.dao.ProductoDAO;
 import almacen.dao.VentaDAO;
 import almacen.modelo.ClienteDeudor;
 import almacen.modelo.DetalleVenta;
+import almacen.modelo.ModoAjustePrecio;
 import almacen.modelo.PagoDeuda;
 import almacen.modelo.Producto;
 import almacen.modelo.ResultadoCobroMP;
@@ -26,7 +27,9 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,6 +76,16 @@ public class ControladorAlmacen {
             return null;
         }
         return productoDAO.buscarPorCodigoBarras(codigoBarras.trim());
+    }
+
+    /**
+     * Verifica si ya existe otro producto activo con exactamente el mismo nombre
+     * bajo otro código de barras,
+     * permitiendo a la interfaz prevenir o controlar duplicados con distinto
+     * precio.
+     */
+    public Producto buscarConflictoNombreProducto(String nombre, String excluirCodigoBarras) {
+        return productoDAO.buscarActivoPorNombreExacto(nombre, excluirCodigoBarras);
     }
 
     /**
@@ -183,6 +196,42 @@ public class ControladorAlmacen {
                 operacion, porcentaje, actualizados, categoria.trim());
     }
 
+    /**
+     * Aplica masivamente un ajuste por monto fijo (+$, -$ o precio fijo =$) sobre
+     * los productos seleccionados
+     * (por ejemplo, todas las variedades/sabores de una misma línea como "Manaos
+     * 3L").
+     */
+    public String actualizarPreciosMontoFijoEnLote(List<String> codigosBarras, double monto, ModoAjustePrecio modo) {
+        if (codigosBarras == null || codigosBarras.isEmpty()) {
+            return "ERROR: Debe seleccionar al menos un producto para aplicar el ajuste.";
+        }
+        if (modo == null) {
+            return "ERROR: Seleccione un modo de ajuste válido.";
+        }
+        if (Double.isNaN(monto) || Double.isInfinite(monto) || monto <= 0.0) {
+            return "ERROR: El monto ingresado debe ser mayor a $0.00.";
+        }
+
+        int actualizados = productoDAO.actualizarPreciosMontoFijoEnLote(codigosBarras, monto, modo);
+        if (actualizados < 0) {
+            return "ERROR: Operación cancelada porque al menos un producto quedaría con precio $0.00 o negativo.";
+        }
+        if (actualizados == 0) {
+            return "AVISO: No se encontraron productos activos para actualizar.";
+        }
+
+        String accionTxt;
+        if (modo == ModoAjustePrecio.SUMAR_MONTO) {
+            accionTxt = String.format("sumaron +$ %.2f a", Double.valueOf(monto));
+        } else if (modo == ModoAjustePrecio.RESTAR_MONTO) {
+            accionTxt = String.format("descontaron -$ %.2f en", Double.valueOf(monto));
+        } else {
+            accionTxt = String.format("fijó el precio de $ %.2f en", Double.valueOf(monto));
+        }
+        return String.format("OK: Se %s %d producto(s) seleccionado(s).", accionTxt, Integer.valueOf(actualizados));
+    }
+
     // =========================================================================
     // SECCIÓN 2: CARGA DE STOCK MANUAL Y POR PLANILLA EXCEL (TRANSACCIONAL)
     // =========================================================================
@@ -220,23 +269,44 @@ public class ControladorAlmacen {
 
     public List<FilaCargaStock> previsualizarPlanillaExcel(File archivoExcel) throws IOException {
         List<FilaCargaStock> filas = lectorExcel.interpretarArchivo(archivoExcel);
+        Map<String, Integer> primeraAparicionPorCodigo = new HashMap<>();
+        Map<String, Double> precioVistoPorCodigo = new HashMap<>();
 
         for (int i = 0; i < filas.size(); i++) {
             FilaCargaStock fila = filas.get(i);
-            Producto p = productoDAO.buscarPorCodigoBarras(fila.getCodigoBarras());
+            String cod = fila.getCodigoBarras();
+            Producto p = productoDAO.buscarPorCodigoBarras(cod);
+
+            String avisoRepetido = "";
+            if (primeraAparicionPorCodigo.containsKey(cod)) {
+                int filaPrev = primeraAparicionPorCodigo.get(cod).intValue();
+                double precioPrev = precioVistoPorCodigo.getOrDefault(cod, Double.valueOf(0.0)).doubleValue();
+                if (fila.getNuevoPrecioOpcional() > 0 && precioPrev > 0
+                        && Math.abs(fila.getNuevoPrecioOpcional() - precioPrev) > 0.009) {
+                    avisoRepetido = " [AVISO: Código repetido de fila " + filaPrev + " con distinto precio]";
+                } else {
+                    avisoRepetido = " [Código repetido de fila " + filaPrev + ": acumula stock]";
+                }
+            } else {
+                primeraAparicionPorCodigo.put(cod, Integer.valueOf(fila.getNumeroFila()));
+            }
+            if (fila.getNuevoPrecioOpcional() > 0) {
+                precioVistoPorCodigo.put(cod, Double.valueOf(fila.getNuevoPrecioOpcional()));
+            }
+
             if (p != null) {
                 fila.setNombreProducto(p.getNombre());
                 BigDecimal nuevo = p.getStockActualDecimal()
                         .add(MonedaUtil.redondearPeso(fila.getCantidadASumar()))
                         .setScale(3, RoundingMode.HALF_UP);
                 fila.setEstadoValidacion("LISTO (Stock actual: " + p.getStockFormateado()
-                        + " -> Nuevo: " + nuevo.toPlainString() + ")");
+                        + " -> Nuevo: " + nuevo.toPlainString() + ")" + avisoRepetido);
             } else {
                 if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
                         && fila.getNuevoPrecioOpcional() > 0) {
-                    fila.setEstadoValidacion("NUEVO PRODUCTO A CREAR");
+                    fila.setEstadoValidacion("NUEVO PRODUCTO A CREAR" + avisoRepetido);
                 } else {
-                    fila.setEstadoValidacion("CÓDIGO NO REGISTRADO EN ALMACÉN");
+                    fila.setEstadoValidacion("CÓDIGO NO REGISTRADO EN ALMACÉN" + avisoRepetido);
                 }
             }
         }
@@ -673,6 +743,15 @@ public class ControladorAlmacen {
         return ventaDAO.listarUltimasVentas(limite);
     }
 
+    /**
+     * Obtiene todos los tickets emitidos en una fecha específica sin límite de
+     * visualización.
+     */
+
+    public List<Venta> obtenerVentasPorFecha(LocalDate fecha) {
+        return ventaDAO.listarVentasPorFecha(fecha);
+    }
+
     // =========================================================================
     // SECCIÓN 5: CUENTAS CORRIENTES / DEUDORES ("FIADO" Y PAGOS PARCIALES)
     // =========================================================================
@@ -689,10 +768,26 @@ public class ControladorAlmacen {
         if (nombreCompleto == null || nombreCompleto.trim().isEmpty()) {
             return "ERROR: El nombre completo del cliente es obligatorio.";
         }
+        String nomLimpio = nombreCompleto.trim();
+        String dniLimpio = dni != null ? dni.trim() : "";
+
+        if (!dniLimpio.isEmpty()) {
+            ClienteDeudor dupDni = clienteDeudorDAO.buscarActivoPorDni(dniLimpio, -1);
+            if (dupDni != null) {
+                return "ERROR: Ya existe un cliente activo con el DNI '" + dniLimpio
+                        + "' (" + dupDni.getNombreCompleto() + ").";
+            }
+        }
+        ClienteDeudor dupNombre = clienteDeudorDAO.buscarActivoPorNombreExacto(nomLimpio, -1);
+        if (dupNombre != null) {
+            return "ERROR: Ya existe un cliente registrado como '" + dupNombre.getNombreCompleto()
+                    + "' (ID #" + dupNombre.getIdCliente() + ").";
+        }
+
         ClienteDeudor nuevo = new ClienteDeudor(
                 0,
-                nombreCompleto.trim(),
-                dni != null ? dni.trim() : "",
+                nomLimpio,
+                dniLimpio,
                 telefono != null ? telefono.trim() : "",
                 direccion != null ? direccion.trim() : "",
                 true);
@@ -703,8 +798,63 @@ public class ControladorAlmacen {
         return "ERROR: No se pudo registrar el cliente en la base de datos.";
     }
 
+    public String actualizarClienteDeudor(int idCliente, String nombreCompleto,
+            String dni, String telefono, String direccion) {
+        if (idCliente <= 0) {
+            return "ERROR: Cliente inválido.";
+        }
+        if (nombreCompleto == null || nombreCompleto.trim().isEmpty()) {
+            return "ERROR: El nombre completo del cliente es obligatorio.";
+        }
+        String nomLimpio = nombreCompleto.trim();
+        String dniLimpio = dni != null ? dni.trim() : "";
+
+        if (!dniLimpio.isEmpty()) {
+            ClienteDeudor dupDni = clienteDeudorDAO.buscarActivoPorDni(dniLimpio, idCliente);
+            if (dupDni != null) {
+                return "ERROR: El DNI '" + dniLimpio + "' ya está asignado a '" + dupDni.getNombreCompleto() + "'.";
+            }
+        }
+        ClienteDeudor dupNombre = clienteDeudorDAO.buscarActivoPorNombreExacto(nomLimpio, idCliente);
+        if (dupNombre != null) {
+            return "ERROR: Ya existe otro cliente activo con el nombre '" + dupNombre.getNombreCompleto() + "'.";
+        }
+
+        ClienteDeudor editado = new ClienteDeudor(
+                idCliente,
+                nomLimpio,
+                dniLimpio,
+                telefono != null ? telefono.trim() : "",
+                direccion != null ? direccion.trim() : "",
+                true);
+        if (clienteDeudorDAO.actualizarCliente(editado)) {
+            return "OK: Datos del cliente '" + nomLimpio + "' actualizados correctamente.";
+        }
+        return "ERROR: No se pudieron actualizar los datos del cliente.";
+    }
+
+    public String darDeBajaClienteDeudor(int idCliente) {
+        ClienteDeudor cli = clienteDeudorDAO.buscarPorId(idCliente);
+        if (cli == null) {
+            return "ERROR: No se encontró el cliente seleccionado.";
+        }
+        if (cli.getDeudaTotalActualDecimal().compareTo(BigDecimal.ZERO) > 0) {
+            return String.format(
+                    "ERROR: No se puede dar de baja a '%s' porque mantiene una deuda pendiente de $ %.2f.",
+                    cli.getNombreCompleto(), Double.valueOf(cli.getDeudaTotalActual()));
+        }
+        if (clienteDeudorDAO.desactivarClienteSinDeuda(idCliente)) {
+            return "OK: El cliente '" + cli.getNombreCompleto() + "' fue dado de baja (cuenta en $0.00).";
+        }
+        return "ERROR: No se pudo dar de baja al cliente.";
+    }
+
     public List<Venta> obtenerTicketsPendientesDeCliente(int idCliente) {
         return clienteDeudorDAO.listarTicketsPendientesPorCliente(idCliente);
+    }
+
+    public List<Venta> obtenerHistorialCompletoVentasDeCliente(int idCliente) {
+        return ventaDAO.listarHistorialVentasPorCliente(idCliente);
     }
 
     public List<PagoDeuda> obtenerHistorialPagosDeCliente(int idCliente) {
@@ -740,6 +890,16 @@ public class ControladorAlmacen {
         return metricaDAO.obtenerProductosMenosVendidos(limite);
     }
 
+    public List<ResumenProductoVenta> obtenerProductosMasVendidosEnPeriodo(LocalDate fechaInicio,
+            LocalDate fechaFinInclusiva, int limite) {
+        return metricaDAO.obtenerProductosMasVendidosEnPeriodo(fechaInicio, fechaFinInclusiva, limite);
+    }
+
+    public List<ResumenProductoVenta> obtenerProductosMenosVendidosEnPeriodo(LocalDate fechaInicio,
+            LocalDate fechaFinInclusiva, int limite) {
+        return metricaDAO.obtenerProductosMenosVendidosEnPeriodo(fechaInicio, fechaFinInclusiva, limite);
+    }
+
     public List<LocalDate> obtenerSemanasDisponiblesParaAnalisis() {
         return metricaDAO.listarLunesDeSemanasExistentes();
     }
@@ -765,5 +925,23 @@ public class ControladorAlmacen {
             }
         }
         return peorDia;
+    }
+
+    public ResumenMetricaDia determinarDiaMasVendido(List<ResumenMetricaDia> desgloseSieteDias) {
+        if (desgloseSieteDias == null || desgloseSieteDias.isEmpty()) {
+            return null;
+        }
+        ResumenMetricaDia mejorDia = desgloseSieteDias.get(0);
+        for (int i = 1; i < desgloseSieteDias.size(); i++) {
+            ResumenMetricaDia candidato = desgloseSieteDias.get(i);
+            if (candidato.getMontoTotal() > mejorDia.getMontoTotal()) {
+                mejorDia = candidato;
+            } else if (Double.compare(candidato.getMontoTotal(), mejorDia.getMontoTotal()) == 0) {
+                if (candidato.getUnidadesVendidas() > mejorDia.getUnidadesVendidas()) {
+                    mejorDia = candidato;
+                }
+            }
+        }
+        return mejorDia;
     }
 }

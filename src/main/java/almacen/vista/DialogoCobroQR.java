@@ -127,6 +127,7 @@ public class DialogoCobroQR extends JDialog {
 
         configurarDialogo(ventanaPadre);
         inicializarComponentes();
+        EstiloUI.ajustarDialogoAPantalla(this, ventanaPadre, 640, 420, 540, 370);
         iniciarSwingWorkerPolling();
     }
 
@@ -135,8 +136,8 @@ public class DialogoCobroQR extends JDialog {
      * layout y cierre).
      */
     private void configurarDialogo(Window ventanaPadre) {
-        setSize(640, 420); // Ancho y alto fijos en píxeles.
-        setResizable(false); // Impide que el usuario estire o achique la ventana.
+        setSize(640, 420); // Dimensiones base iniciales ajustadas luego por EstiloUI.ajustarDialogoAPantalla.
+        setResizable(true); // Permite redimensionar libremente si el escalado DPI del sistema lo requiere.
         setLocationRelativeTo(ventanaPadre); // Centra el diálogo respecto a la ventana padre.
         // DO_NOTHING_ON_CLOSE desactiva el cierre automático de la cruz "X".
         // ¿Por qué? Porque cerrar directo dejaría el SwingWorker vivo y la orden
@@ -216,7 +217,7 @@ public class DialogoCobroQR extends JDialog {
         panelMonto.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
         JLabel lblIndique = new JLabel(
-                "Indique al cliente que escanee el QR fijo del mostrador con la app de Mercado Pago",
+                "<html><center>Indique al cliente que escanee el QR fijo del mostrador con la app de Mercado Pago</center></html>",
                 SwingConstants.CENTER);
         lblIndique.setFont(new Font("SansSerif", Font.BOLD, 14));
         lblIndique.setForeground(new Color(13, 71, 161));
