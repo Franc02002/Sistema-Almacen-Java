@@ -8,6 +8,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Gestor de configuración que lee de forma segura las variables de entorno y credenciales
@@ -16,6 +18,7 @@ import java.util.Map;
  */
 public class ConfiguracionEnv {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(ConfiguracionEnv.class);
     private static final Map<String, String> VARIABLES_ARCHIVO = new HashMap<>();
     private static boolean cargado = false;
 
@@ -68,7 +71,7 @@ public class ConfiguracionEnv {
                 }
             }
         } catch (IOException ex) {
-            System.err.println("Aviso al leer archivo .env: " + ex.getMessage());
+            LOGGER.warn("Aviso al leer archivo .env: {}", ex.getMessage());
         }
     }
 

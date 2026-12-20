@@ -18,6 +18,7 @@ import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
@@ -56,6 +57,7 @@ public class VentanaGestionProductos extends JPanel {
     private JTextField txtCodigoBarras;
     private JTextField txtNombre;
     private JComboBox<String> cmbCategoria;
+    private JCheckBox chkEsPesable;
     private JLabel lblPrecioDinamico;
     private JLabel lblStockDinamico;
     private JTextField txtPrecio;
@@ -104,7 +106,7 @@ public class VentanaGestionProductos extends JPanel {
         add(panelNorte, BorderLayout.NORTH);
 
         // Panel Izquierdo: Formulario de Alta / Modificación
-        JPanel panelFormulario = new JPanel(new GridLayout(7, 2, 10, 14));
+        JPanel panelFormulario = new JPanel(new GridLayout(8, 2, 10, 12));
         panelFormulario.setBackground(Color.WHITE);
         panelFormulario.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createEmptyBorder(4, 16, 16, 8),
@@ -120,6 +122,11 @@ public class VentanaGestionProductos extends JPanel {
         cmbCategoria = new JComboBox<>(CATEGORIAS_PERMITIDAS);
         cmbCategoria.setEditable(false);
         cmbCategoria.setFont(EstiloUI.FUENTE_CAMPO);
+
+        chkEsPesable = new JCheckBox("Vender por peso ($/Kg)");
+        chkEsPesable.setFont(EstiloUI.FUENTE_ETIQUETA);
+        chkEsPesable.setOpaque(false);
+        chkEsPesable.setToolTipText("Marque si el producto se vende fraccionado en kilos/gramos ingresando monto en $");
 
         lblPrecioDinamico = new JLabel("Precio de Venta ($ c/u):");
         lblPrecioDinamico.setFont(EstiloUI.FUENTE_ETIQUETA);
@@ -140,6 +147,8 @@ public class VentanaGestionProductos extends JPanel {
         lblNom.setFont(EstiloUI.FUENTE_ETIQUETA);
         JLabel lblCat = new JLabel("Rubro / Categoría:");
         lblCat.setFont(EstiloUI.FUENTE_ETIQUETA);
+        JLabel lblModalidad = new JLabel("Modalidad de Venta:");
+        lblModalidad.setFont(EstiloUI.FUENTE_ETIQUETA);
         JLabel lblMin = new JLabel("Stock Mínimo Alerta:");
         lblMin.setFont(EstiloUI.FUENTE_ETIQUETA);
 
@@ -149,6 +158,8 @@ public class VentanaGestionProductos extends JPanel {
         panelFormulario.add(txtNombre);
         panelFormulario.add(lblCat);
         panelFormulario.add(cmbCategoria);
+        panelFormulario.add(lblModalidad);
+        panelFormulario.add(chkEsPesable);
         panelFormulario.add(lblPrecioDinamico);
         panelFormulario.add(txtPrecio);
         panelFormulario.add(lblStockDinamico);
@@ -228,22 +239,32 @@ public class VentanaGestionProductos extends JPanel {
         add(panelTabla, BorderLayout.CENTER);
 
         // Eventos
+        Runnable actualizarEtiquetasModalidad = () -> {
+            if (chkEsPesable.isSelected()) {
+                lblPrecioDinamico.setText("Precio por 1 Kg ($/Kg):");
+                lblPrecioDinamico.setForeground(EstiloUI.COLOR_BOTON_PRIMARIO);
+                lblStockDinamico.setText("Stock Actual (en Kg):");
+            } else {
+                lblPrecioDinamico.setText("Precio de Venta ($ c/u):");
+                lblPrecioDinamico.setForeground(Color.BLACK);
+                lblStockDinamico.setText("Stock Actual (Unidades):");
+            }
+        };
+
+        chkEsPesable.addActionListener(new ActionListener() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                actualizarEtiquetasModalidad.run();
+            }
+        });
+
         cmbCategoria.addActionListener(new ActionListener() {
             @Override
             public void actionPerformed(ActionEvent e) {
                 Object item = cmbCategoria.getSelectedItem();
-                Producto temp = new Producto();
-                temp.setCategoria(item != null ? item.toString() : "Almacén");
-
-                if (temp.esProductoPesable()) {
-                    lblPrecioDinamico.setText("Precio por 1 Kg ($/Kg):");
-                    lblPrecioDinamico.setForeground(EstiloUI.COLOR_BOTON_PRIMARIO);
-                    lblStockDinamico.setText("Stock Actual (en Kg):");
-                } else {
-                    lblPrecioDinamico.setText("Precio de Venta ($ c/u):");
-                    lblPrecioDinamico.setForeground(Color.BLACK);
-                    lblStockDinamico.setText("Stock Actual (Unidades):");
-                }
+                String cat = item != null ? item.toString() : "Almacén";
+                chkEsPesable.setSelected(Producto.inferirPesablePorCategoria(cat));
+                actualizarEtiquetasModalidad.run();
             }
         });
 
@@ -283,6 +304,8 @@ public class VentanaGestionProductos extends JPanel {
                         txtCodigoBarras.setText(p.getCodigoBarras());
                         txtNombre.setText(p.getNombre());
                         seleccionarCategoriaEnCombo(p.getCategoria());
+                        chkEsPesable.setSelected(p.esProductoPesable());
+                        actualizarEtiquetasModalidad.run();
                         txtPrecio.setText(String.valueOf(p.getPrecioUnitario()));
                         txtStockInicial.setText(String.valueOf(p.getStockActual()));
                         txtStockMinimo.setText(String.valueOf(p.getStockMinimo()));
@@ -474,8 +497,9 @@ public class VentanaGestionProductos extends JPanel {
             double precio = Double.parseDouble(txtPrecio.getText().trim().replace(",", "."));
             double stock = Double.parseDouble(txtStockInicial.getText().trim().replace(",", "."));
             double minimo = Double.parseDouble(txtStockMinimo.getText().trim().replace(",", "."));
+            boolean esPesable = chkEsPesable.isSelected();
 
-            String rta = controlador.guardarProducto(codigo, nombre, categoria, precio, stock, minimo);
+            String rta = controlador.guardarProducto(codigo, nombre, categoria, precio, stock, minimo, esPesable);
             if (rta.startsWith("OK:")) {
                 JOptionPane.showMessageDialog(this, rta, "Producto Guardado", JOptionPane.INFORMATION_MESSAGE);
                 limpiarFormulario();
@@ -494,6 +518,7 @@ public class VentanaGestionProductos extends JPanel {
         txtCodigoBarras.setText("");
         txtNombre.setText("");
         cmbCategoria.setSelectedIndex(0);
+        chkEsPesable.setSelected(false);
         txtPrecio.setText("0.00");
         txtStockInicial.setText("0");
         txtStockMinimo.setText("5");

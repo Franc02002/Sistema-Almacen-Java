@@ -1,9 +1,11 @@
 package almacen.modelo;
 
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
+
 /**
- * Representa a un cliente registrado en el sistema de Cuentas Corrientes ("Fiado").
- * Incluye campos calculados de su deuda total acumulada (suma de saldos pendientes de sus tickets)
- * y la cantidad de tickets que mantiene pendientes de pago.
+ * Representa a un cliente registrado en el sistema de Cuentas Corrientes ("Fiado"),
+ * respaldando su saldo total acumulado con {@link BigDecimal}.
  */
 public class ClienteDeudor {
 
@@ -13,7 +15,7 @@ public class ClienteDeudor {
     private String telefono;
     private String direccion;
     private boolean activo;
-    private double deudaTotalActual;
+    private BigDecimal deudaTotalActual;
     private int cantidadTicketsPendientes;
 
     public ClienteDeudor() {
@@ -23,7 +25,7 @@ public class ClienteDeudor {
         this.telefono = "";
         this.direccion = "";
         this.activo = true;
-        this.deudaTotalActual = 0.0;
+        this.deudaTotalActual = MonedaUtil.CERO_MONEDA;
         this.cantidadTicketsPendientes = 0;
     }
 
@@ -35,7 +37,7 @@ public class ClienteDeudor {
         this.telefono = telefono;
         this.direccion = direccion;
         this.activo = activo;
-        this.deudaTotalActual = 0.0;
+        this.deudaTotalActual = MonedaUtil.CERO_MONEDA;
         this.cantidadTicketsPendientes = 0;
     }
 
@@ -87,12 +89,20 @@ public class ClienteDeudor {
         this.activo = activo;
     }
 
-    public double getDeudaTotalActual() {
+    public BigDecimal getDeudaTotalActualDecimal() {
         return deudaTotalActual;
     }
 
+    public void setDeudaTotalActualDecimal(BigDecimal deudaTotalActual) {
+        this.deudaTotalActual = MonedaUtil.redondearMoneda(deudaTotalActual);
+    }
+
+    public double getDeudaTotalActual() {
+        return deudaTotalActual.doubleValue();
+    }
+
     public void setDeudaTotalActual(double deudaTotalActual) {
-        this.deudaTotalActual = deudaTotalActual;
+        this.deudaTotalActual = MonedaUtil.redondearMoneda(deudaTotalActual);
     }
 
     public int getCantidadTicketsPendientes() {

@@ -82,6 +82,18 @@
             <version>2.10.1</version>
         </dependency>
 
+        <!-- Logging estructurado con SLF4J + Logback (archivos rotativos en logs/) -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>1.7.36</version>
+        </dependency>
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <version>1.2.13</version>
+        </dependency>
+
         <!-- Framework de pruebas automatizadas JUnit 5 (solo alcance test, no entra al JAR final) -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>

@@ -1,10 +1,12 @@
 package almacen.modelo;
 
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 
 /**
  * Representa un pago parcial o cancelación total realizado por un cliente deudor
- * sobre su cuenta corriente de tickets al "Fiado".
+ * sobre su cuenta corriente de tickets al "Fiado" con precisión {@link BigDecimal}.
  */
 public class PagoDeuda {
 
@@ -12,10 +14,10 @@ public class PagoDeuda {
     private int idCliente;
     private String nombreCliente;
     private Timestamp fechaHora;
-    private double montoEntregado;
+    private BigDecimal montoEntregado;
     private String metodoPago;
-    private double saldoAnterior;
-    private double saldoRestante;
+    private BigDecimal saldoAnterior;
+    private BigDecimal saldoRestante;
     private String observacion;
 
     public PagoDeuda() {
@@ -23,10 +25,10 @@ public class PagoDeuda {
         this.idCliente = 0;
         this.nombreCliente = "";
         this.fechaHora = new Timestamp(System.currentTimeMillis());
-        this.montoEntregado = 0.0;
+        this.montoEntregado = MonedaUtil.CERO_MONEDA;
         this.metodoPago = "EFECTIVO";
-        this.saldoAnterior = 0.0;
-        this.saldoRestante = 0.0;
+        this.saldoAnterior = MonedaUtil.CERO_MONEDA;
+        this.saldoRestante = MonedaUtil.CERO_MONEDA;
         this.observacion = "";
     }
 
@@ -62,12 +64,20 @@ public class PagoDeuda {
         this.fechaHora = fechaHora;
     }
 
-    public double getMontoEntregado() {
+    public BigDecimal getMontoEntregadoDecimal() {
         return montoEntregado;
     }
 
+    public void setMontoEntregadoDecimal(BigDecimal montoEntregado) {
+        this.montoEntregado = MonedaUtil.redondearMoneda(montoEntregado);
+    }
+
+    public double getMontoEntregado() {
+        return montoEntregado.doubleValue();
+    }
+
     public void setMontoEntregado(double montoEntregado) {
-        this.montoEntregado = montoEntregado;
+        this.montoEntregado = MonedaUtil.redondearMoneda(montoEntregado);
     }
 
     public String getMetodoPago() {
@@ -78,20 +88,36 @@ public class PagoDeuda {
         this.metodoPago = metodoPago;
     }
 
-    public double getSaldoAnterior() {
+    public BigDecimal getSaldoAnteriorDecimal() {
         return saldoAnterior;
     }
 
-    public void setSaldoAnterior(double saldoAnterior) {
-        this.saldoAnterior = saldoAnterior;
+    public void setSaldoAnteriorDecimal(BigDecimal saldoAnterior) {
+        this.saldoAnterior = MonedaUtil.redondearMoneda(saldoAnterior);
     }
 
-    public double getSaldoRestante() {
+    public double getSaldoAnterior() {
+        return saldoAnterior.doubleValue();
+    }
+
+    public void setSaldoAnterior(double saldoAnterior) {
+        this.saldoAnterior = MonedaUtil.redondearMoneda(saldoAnterior);
+    }
+
+    public BigDecimal getSaldoRestanteDecimal() {
         return saldoRestante;
     }
 
+    public void setSaldoRestanteDecimal(BigDecimal saldoRestante) {
+        this.saldoRestante = MonedaUtil.redondearMoneda(saldoRestante);
+    }
+
+    public double getSaldoRestante() {
+        return saldoRestante.doubleValue();
+    }
+
     public void setSaldoRestante(double saldoRestante) {
-        this.saldoRestante = saldoRestante;
+        this.saldoRestante = MonedaUtil.redondearMoneda(saldoRestante);
     }
 
     public String getObservacion() {

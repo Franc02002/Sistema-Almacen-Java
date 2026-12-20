@@ -3,6 +3,8 @@ package almacen.dao;
 import almacen.conexion.ConexionBD;
 import almacen.modelo.ResumenMetricaDia;
 import almacen.modelo.ResumenProductoVenta;
+import almacen.util.MonedaUtil;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,19 +13,25 @@ import java.sql.Timestamp;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * DAO especializado en consultas analíticas y métricas de negocio.
+ * DAO especializado en consultas analíticas y métricas de negocio con redondeo {@link BigDecimal}.
  */
 public class MetricaDAO {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MetricaDAO.class);
 
     private static final String[] NOMBRES_DIAS = new String[] {
         "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"
     };
 
-    private double obtenerMontoEnIntervalo(Timestamp inicioInclusivo, Timestamp finExclusivo) {
-        double montoTotal = 0.0;
+    private BigDecimal obtenerMontoEnIntervaloDecimal(Timestamp inicioInclusivo, Timestamp finExclusivo) {
+        BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
         String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
@@ -32,18 +40,18 @@ public class MetricaDAO {
                 ps.setTimestamp(2, finExclusivo);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        montoTotal = rs.getDouble("total");
+                        montoTotal = MonedaUtil.redondearMoneda(rs.getDouble("total"));
                     }
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al consultar monto en intervalo: " + e.getMessage());
+            LOGGER.error("Error al consultar monto en intervalo [{} - {})", inicioInclusivo, finExclusivo, e);
         }
-        return Math.round(montoTotal * 100.0) / 100.0;
+        return montoTotal;
     }
 
     public double obtenerMontoEnRango(Timestamp inicio, Timestamp fin) {
-        double montoTotal = 0.0;
+        BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
         String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora <= ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
@@ -52,38 +60,38 @@ public class MetricaDAO {
                 ps.setTimestamp(2, fin);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        montoTotal = rs.getDouble("total");
+                        montoTotal = MonedaUtil.redondearMoneda(rs.getDouble("total"));
                     }
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al consultar monto en rango: " + e.getMessage());
+            LOGGER.error("Error al consultar monto en rango", e);
         }
-        return Math.round(montoTotal * 100.0) / 100.0;
+        return montoTotal.doubleValue();
     }
 
     public double obtenerMontoTotalDiario(LocalDate fecha) {
         Timestamp inicio = Timestamp.valueOf(fecha.atStartOfDay());
         Timestamp finExclusivo = Timestamp.valueOf(fecha.plusDays(1).atStartOfDay());
-        return obtenerMontoEnIntervalo(inicio, finExclusivo);
+        return obtenerMontoEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
     }
 
     public double obtenerMontoTotalSemanal(LocalDate fechaReferencia) {
         LocalDate haceSieteDias = fechaReferencia.minusDays(6);
         Timestamp inicio = Timestamp.valueOf(haceSieteDias.atStartOfDay());
         Timestamp finExclusivo = Timestamp.valueOf(fechaReferencia.plusDays(1).atStartOfDay());
-        return obtenerMontoEnIntervalo(inicio, finExclusivo);
+        return obtenerMontoEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
     }
 
     public double obtenerMontoTotalMensual(LocalDate fechaReferencia) {
         LocalDate primerDiaMes = LocalDate.of(fechaReferencia.getYear(), fechaReferencia.getMonthValue(), 1);
         Timestamp inicio = Timestamp.valueOf(primerDiaMes.atStartOfDay());
         Timestamp finExclusivo = Timestamp.valueOf(primerDiaMes.plusMonths(1).atStartOfDay());
-        return obtenerMontoEnIntervalo(inicio, finExclusivo);
+        return obtenerMontoEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
     }
 
     public double obtenerTotalCuentasPorCobrarFiado() {
-        double totalPendiente = 0.0;
+        BigDecimal totalPendiente = MonedaUtil.CERO_MONEDA;
         String sql = "SELECT COALESCE(SUM(saldo_pendiente), 0) AS total_fiado "
                    + "FROM VENTA WHERE estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0";
         try {
@@ -91,17 +99,20 @@ public class MetricaDAO {
             try (PreparedStatement ps = conn.prepareStatement(sql);
                  ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
-                    totalPendiente = rs.getDouble("total_fiado");
+                    totalPendiente = MonedaUtil.redondearMoneda(rs.getDouble("total_fiado"));
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al consultar total de fiado pendiente: " + e.getMessage());
+            LOGGER.error("Error al consultar total de fiado pendiente", e);
         }
-        return Math.round(totalPendiente * 100.0) / 100.0;
+        return totalPendiente.doubleValue();
     }
 
     public List<ResumenProductoVenta> obtenerProductosMenosVendidos(int limite) {
         List<ResumenProductoVenta> resultado = new ArrayList<>();
+        if (limite <= 0) {
+            return resultado;
+        }
         String sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
                    + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
                    + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
@@ -109,28 +120,29 @@ public class MetricaDAO {
                    + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
                    + "WHERE p.activo = TRUE "
                    + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
-                   + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC";
+                   + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
+                   + "LIMIT ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
-            try (PreparedStatement ps = conn.prepareStatement(sql);
-                 ResultSet rs = ps.executeQuery()) {
-                int contador = 0;
-                while (rs.next() && contador < limite) {
-                    ResumenProductoVenta item = new ResumenProductoVenta(
-                            rs.getString("codigo_barras"),
-                            rs.getString("nombre"),
-                            rs.getString("categoria"),
-                            rs.getDouble("precio_unitario"),
-                            rs.getDouble("stock_actual"),
-                            rs.getInt("unidades_vendidas"),
-                            rs.getDouble("monto_generado")
-                    );
-                    resultado.add(item);
-                    contador = contador + 1;
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setInt(1, limite);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        ResumenProductoVenta item = new ResumenProductoVenta(
+                                rs.getString("codigo_barras"),
+                                rs.getString("nombre"),
+                                rs.getString("categoria"),
+                                MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario")).doubleValue(),
+                                MonedaUtil.redondearPeso(rs.getDouble("stock_actual")).doubleValue(),
+                                rs.getInt("unidades_vendidas"),
+                                MonedaUtil.redondearMoneda(rs.getDouble("monto_generado")).doubleValue()
+                        );
+                        resultado.add(item);
+                    }
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al obtener productos menos vendidos: " + e.getMessage());
+            LOGGER.error("Error al obtener productos menos vendidos", e);
         }
         return resultado;
     }
@@ -156,12 +168,12 @@ public class MetricaDAO {
                     ps.setTimestamp(2, finDiaExclusivo);
                     int tickets = 0;
                     int unidades = 0;
-                    double monto = 0.0;
+                    BigDecimal monto = MonedaUtil.CERO_MONEDA;
                     try (ResultSet rs = ps.executeQuery()) {
                         if (rs.next()) {
                             tickets = rs.getInt("tickets");
                             unidades = rs.getInt("unidades");
-                            monto = rs.getDouble("monto");
+                            monto = MonedaUtil.redondearMoneda(rs.getDouble("monto"));
                         }
                     }
 
@@ -171,19 +183,19 @@ public class MetricaDAO {
                             fechaDia,
                             tickets,
                             unidades,
-                            Math.round(monto * 100.0) / 100.0
+                            monto.doubleValue()
                     );
                     desglose.add(resumenDia);
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al analizar desglose semanal: " + e.getMessage());
+            LOGGER.error("Error al analizar desglose semanal desde {}", lunesReal, e);
         }
         return desglose;
     }
 
     public List<LocalDate> listarLunesDeSemanasExistentes() {
-        List<LocalDate> lunesSemanas = new ArrayList<>();
+        Set<LocalDate> lunesUnicos = new LinkedHashSet<>();
         String sql = "SELECT fecha_hora FROM VENTA ORDER BY fecha_hora DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
@@ -194,23 +206,18 @@ public class MetricaDAO {
                     if (ts != null) {
                         LocalDate fecha = ts.toLocalDateTime().toLocalDate();
                         DayOfWeek dow = fecha.getDayOfWeek();
-                        LocalDate lunes = fecha.minusDays(dow.getValue() - 1);
-
-                        if (!lunesSemanas.contains(lunes)) {
-                            lunesSemanas.add(lunes);
-                        }
+                        lunesUnicos.add(fecha.minusDays(dow.getValue() - 1));
                     }
                 }
             }
         } catch (SQLException e) {
-            System.err.println("Error al listar semanas existentes: " + e.getMessage());
+            LOGGER.error("Error al listar semanas existentes", e);
         }
 
-        if (lunesSemanas.isEmpty()) {
+        if (lunesUnicos.isEmpty()) {
             LocalDate hoy = LocalDate.now();
-            LocalDate lunesActual = hoy.minusDays(hoy.getDayOfWeek().getValue() - 1);
-            lunesSemanas.add(lunesActual);
+            lunesUnicos.add(hoy.minusDays(hoy.getDayOfWeek().getValue() - 1));
         }
-        return lunesSemanas;
+        return new ArrayList<>(lunesUnicos);
     }
 }

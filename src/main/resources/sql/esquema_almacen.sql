@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS PRODUCTO (
     precio_unitario DECIMAL(12, 2) NOT NULL,
     stock_actual DECIMAL(12, 4) NOT NULL,
     stock_minimo DECIMAL(12, 4) DEFAULT 5.0000 NOT NULL,
+    es_pesable BOOLEAN DEFAULT FALSE NOT NULL,
     activo BOOLEAN DEFAULT TRUE NOT NULL
 );
 
@@ -89,3 +90,11 @@ CREATE TABLE IF NOT EXISTS MOVIMIENTO_STOCK (
     observacion VARCHAR(200),
     CONSTRAINT fk_mov_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras)
 );
+
+-- 8. Índices de rendimiento para métricas, cuentas corrientes e historiales
+CREATE INDEX IF NOT EXISTS idx_venta_fecha ON VENTA(fecha_hora);
+CREATE INDEX IF NOT EXISTS idx_venta_cliente_estado ON VENTA(id_cliente, estado_pago);
+CREATE INDEX IF NOT EXISTS idx_detalle_venta_id ON DETALLE_VENTA(id_venta);
+CREATE INDEX IF NOT EXISTS idx_detalle_producto ON DETALLE_VENTA(codigo_barras);
+CREATE INDEX IF NOT EXISTS idx_pago_deuda_cliente ON PAGO_DEUDA(id_cliente, fecha_hora);
+CREATE INDEX IF NOT EXISTS idx_mov_stock_prod ON MOVIMIENTO_STOCK(codigo_barras, fecha_hora);
