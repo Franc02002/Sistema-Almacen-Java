@@ -10,8 +10,6 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,6 +21,26 @@ public class MetricaDAO {
     private static final String[] NOMBRES_DIAS = new String[] {
         "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"
     };
+
+    private double obtenerMontoEnIntervalo(Timestamp inicioInclusivo, Timestamp finExclusivo) {
+        double montoTotal = 0.0;
+        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setTimestamp(1, inicioInclusivo);
+                ps.setTimestamp(2, finExclusivo);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        montoTotal = rs.getDouble("total");
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("Error al consultar monto en intervalo: " + e.getMessage());
+        }
+        return Math.round(montoTotal * 100.0) / 100.0;
+    }
 
     public double obtenerMontoEnRango(Timestamp inicio, Timestamp fin) {
         double montoTotal = 0.0;
@@ -45,24 +63,23 @@ public class MetricaDAO {
     }
 
     public double obtenerMontoTotalDiario(LocalDate fecha) {
-        Timestamp inicio = Timestamp.valueOf(LocalDateTime.of(fecha, LocalTime.of(0, 0, 0)));
-        Timestamp fin = Timestamp.valueOf(LocalDateTime.of(fecha, LocalTime.of(23, 59, 59)));
-        return obtenerMontoEnRango(inicio, fin);
+        Timestamp inicio = Timestamp.valueOf(fecha.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(fecha.plusDays(1).atStartOfDay());
+        return obtenerMontoEnIntervalo(inicio, finExclusivo);
     }
 
     public double obtenerMontoTotalSemanal(LocalDate fechaReferencia) {
         LocalDate haceSieteDias = fechaReferencia.minusDays(6);
-        Timestamp inicio = Timestamp.valueOf(LocalDateTime.of(haceSieteDias, LocalTime.of(0, 0, 0)));
-        Timestamp fin = Timestamp.valueOf(LocalDateTime.of(fechaReferencia, LocalTime.of(23, 59, 59)));
-        return obtenerMontoEnRango(inicio, fin);
+        Timestamp inicio = Timestamp.valueOf(haceSieteDias.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(fechaReferencia.plusDays(1).atStartOfDay());
+        return obtenerMontoEnIntervalo(inicio, finExclusivo);
     }
 
     public double obtenerMontoTotalMensual(LocalDate fechaReferencia) {
         LocalDate primerDiaMes = LocalDate.of(fechaReferencia.getYear(), fechaReferencia.getMonthValue(), 1);
-        LocalDate ultimoDiaMes = primerDiaMes.plusMonths(1).minusDays(1);
-        Timestamp inicio = Timestamp.valueOf(LocalDateTime.of(primerDiaMes, LocalTime.of(0, 0, 0)));
-        Timestamp fin = Timestamp.valueOf(LocalDateTime.of(ultimoDiaMes, LocalTime.of(23, 59, 59)));
-        return obtenerMontoEnRango(inicio, fin);
+        Timestamp inicio = Timestamp.valueOf(primerDiaMes.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(primerDiaMes.plusMonths(1).atStartOfDay());
+        return obtenerMontoEnIntervalo(inicio, finExclusivo);
     }
 
     public double obtenerTotalCuentasPorCobrarFiado() {
@@ -125,18 +142,18 @@ public class MetricaDAO {
         List<ResumenMetricaDia> desglose = new ArrayList<>();
         String sqlDia = "SELECT COUNT(*) AS tickets, COALESCE(SUM(cantidad_items), 0) AS unidades, "
                       + "COALESCE(SUM(monto_total), 0) AS monto "
-                      + "FROM VENTA WHERE fecha_hora >= ? AND fecha_hora <= ?";
+                      + "FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
 
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sqlDia)) {
                 for (int i = 0; i < 7; i++) {
                     LocalDate fechaDia = lunesReal.plusDays(i);
-                    Timestamp inicioDia = Timestamp.valueOf(LocalDateTime.of(fechaDia, LocalTime.of(0, 0, 0)));
-                    Timestamp finDia = Timestamp.valueOf(LocalDateTime.of(fechaDia, LocalTime.of(23, 59, 59)));
+                    Timestamp inicioDia = Timestamp.valueOf(fechaDia.atStartOfDay());
+                    Timestamp finDiaExclusivo = Timestamp.valueOf(fechaDia.plusDays(1).atStartOfDay());
 
                     ps.setTimestamp(1, inicioDia);
-                    ps.setTimestamp(2, finDia);
+                    ps.setTimestamp(2, finDiaExclusivo);
                     int tickets = 0;
                     int unidades = 0;
                     double monto = 0.0;

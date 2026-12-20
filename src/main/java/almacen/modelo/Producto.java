@@ -4,10 +4,14 @@ package almacen.modelo;
  * Clase de dominio que representa un Producto a la venta en el almacén.
  * Se identifica unívocamente por su código de barras.
  *
- * Para productos pesables (Carnicería, Fiambres, Verdulería, Panadería, Quesos, Granel, etc.):
- * - {@code precioUnitario} representa el Precio por Kilo configurado en la base de datos ($/Kg).
- * - {@code stockActual} y {@code stockMinimo} se expresan en Kilos con soporte para fracciones
- *   decimales (ej. 12.500 Kg), permitiendo descontar la fracción exacta calculada en cada venta.
+ * Para productos pesables (Carnicería, Fiambres, Verdulería, Panadería, Quesos,
+ * Granel, etc.):
+ * - {@code precioUnitario} representa el Precio por Kilo configurado en la base
+ * de datos ($/Kg).
+ * - {@code stockActual} y {@code stockMinimo} se expresan en Kilos con soporte
+ * para fracciones
+ * decimales (ej. 12.500 Kg), permitiendo descontar la fracción exacta calculada
+ * en cada venta.
  */
 public class Producto {
 
@@ -30,7 +34,7 @@ public class Producto {
     }
 
     public Producto(String codigoBarras, String nombre, String categoria,
-                    double precioUnitario, double stockActual, double stockMinimo, boolean activo) {
+            double precioUnitario, double stockActual, double stockMinimo, boolean activo) {
         this.codigoBarras = codigoBarras;
         this.nombre = nombre;
         this.categoria = categoria;
@@ -42,8 +46,10 @@ public class Producto {
 
     /**
      * Determina si el producto se comercializa al peso (por Kilo/Gramos),
-     * en cuyo caso el Punto de Venta solicita el monto en pesos ($) que abonará el cliente
-     * y calcula matemáticamente la fracción de kilos/gramos a despachar y descontar.
+     * en cuyo caso el Punto de Venta solicita el monto en pesos ($) que abonará el
+     * cliente
+     * y calcula matemáticamente la fracción de kilos/gramos a despachar y
+     * descontar.
      */
     public boolean esProductoPesable() {
         if (this.categoria == null) {
@@ -66,7 +72,8 @@ public class Producto {
     }
 
     /**
-     * Alias de compatibilidad: todos los productos pesables operan bajo precio por Kilo ($/Kg)
+     * Alias de compatibilidad: todos los productos pesables operan bajo precio por
+     * Kilo ($/Kg)
      * e infieren los kilos/gramos a partir del monto en pesos ingresado.
      */
     public boolean esVentaPorKilo() {
@@ -82,7 +89,8 @@ public class Producto {
     }
 
     /**
-     * Formatea el stock actual mostrando decimales si es un producto pesable (ej. "9.750 Kg")
+     * Formatea el stock actual mostrando decimales si es un producto pesable (ej.
+     * "9.750 Kg")
      * o un entero si es un producto por unidad (ej. "15 u.").
      */
     public String getStockFormateado() {

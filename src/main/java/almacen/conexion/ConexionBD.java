@@ -2,30 +2,41 @@ package almacen.conexion;
 
 import almacen.util.ConfiguracionEnv;
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.Comparator;
 
 /**
- * Clase encargada de administrar la conexión hacia la Base de Datos Relacional SQL
- * (SQLite local por defecto, MySQL configurable mediante {@code .env} o HSQLDB embebido).
- * Implementa el patrón Singleton e inicializa la estructura relacional soportando
- * cantidades fraccionarias en productos pesables y trazabilidad de cobros QR de Mercado Pago.
+ * Clase encargada de administrar la conexión hacia la Base de Datos Relacional
+ * SQL
+ * (SQLite local por defecto, MySQL configurable mediante {@code .env} o HSQLDB
+ * embebido).
+ * Implementa el patrón Singleton e inicializa la estructura relacional
+ * soportando
+ * cantidades fraccionarias en productos pesables y trazabilidad de cobros QR de
+ * Mercado Pago.
  */
 public class ConexionBD {
 
     private static Connection conexionUnica = null;
     private static String motorActivo = "SQLITE";
     private static String rutaCarpetaDatos = "datos_almacen";
+    private static final int MAX_BACKUPS_DIARIOS = 30;
 
     private ConexionBD() {
     }
 
     /**
-     * Permite configurar una carpeta de datos alternativa (por ejemplo para pruebas aisladas).
+     * Permite configurar una carpeta de datos alternativa (por ejemplo para pruebas
+     * aisladas).
      */
-    public static void configurarCarpetaDatos(String nuevaCarpeta) {
+    public static synchronized void configurarCarpetaDatos(String nuevaCarpeta) {
         if (nuevaCarpeta != null && !nuevaCarpeta.trim().isEmpty()) {
             cerrarConexion();
             rutaCarpetaDatos = nuevaCarpeta.trim();
@@ -35,7 +46,7 @@ public class ConexionBD {
     /**
      * Obtiene la instancia activa de conexión SQL (SQLite, MySQL o HSQLDB).
      */
-    public static Connection obtenerConexion() throws SQLException {
+    public static synchronized Connection obtenerConexion() throws SQLException {
         if (conexionUnica != null && !conexionUnica.isClosed()) {
             return conexionUnica;
         }
@@ -58,7 +69,8 @@ public class ConexionBD {
             }
         }
 
-        // 2. Base de datos local en carpeta datos_almacen (SQLite por defecto, fallback HSQLDB)
+        // 2. Base de datos local en carpeta datos_almacen (SQLite por defecto, fallback
+        // HSQLDB)
         File carpetaDatos = new File(rutaCarpetaDatos);
         if (!carpetaDatos.exists()) {
             carpetaDatos.mkdirs();
@@ -71,6 +83,9 @@ public class ConexionBD {
             motorActivo = "SQLITE";
             try (Statement stPragma = conexionUnica.createStatement()) {
                 stPragma.execute("PRAGMA foreign_keys = ON;");
+                stPragma.execute("PRAGMA journal_mode = WAL;");
+                stPragma.execute("PRAGMA synchronous = FULL;");
+                stPragma.execute("PRAGMA busy_timeout = 5000;");
             }
         } catch (ClassNotFoundException exSqlite) {
             try {
@@ -96,10 +111,12 @@ public class ConexionBD {
     }
 
     /**
-     * Inicializa la estructura relacional (DDL) de la base de datos y aplica migraciones suaves
-     * para soportar cantidades fraccionarias en productos pesables y referencias de Mercado Pago.
+     * Inicializa la estructura relacional (DDL) de la base de datos y aplica
+     * migraciones suaves
+     * para soportar cantidades fraccionarias en productos pesables y referencias de
+     * Mercado Pago.
      */
-    public static void inicializarBaseDeDatos() {
+    public static synchronized void inicializarBaseDeDatos() {
         try {
             Connection conn = obtenerConexion();
             Statement stmt = conn.createStatement();
@@ -321,8 +338,10 @@ public class ConexionBD {
             ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN id_cliente INTEGER NULL");
             ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN saldo_pendiente DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
             ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN referencia_mp VARCHAR(100) DEFAULT '' NOT NULL");
-            ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN descripcion_item VARCHAR(160) DEFAULT '' NOT NULL");
-            ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL");
+            ejecutarDdlSeguro(stmt,
+                    "ALTER TABLE DETALLE_VENTA ADD COLUMN descripcion_item VARCHAR(160) DEFAULT '' NOT NULL");
+            ejecutarDdlSeguro(stmt,
+                    "ALTER TABLE DETALLE_VENTA ADD COLUMN peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL");
             ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN gramos_vendidos INTEGER DEFAULT 0 NOT NULL");
 
             if ("HSQLDB".equals(motorActivo)) {
@@ -332,8 +351,77 @@ public class ConexionBD {
             }
 
             stmt.close();
+
+            // Generar respaldo diario consistente al iniciar la jornada
+            realizarBackupAutomatico();
         } catch (SQLException e) {
             System.err.println("Error al inicializar la estructura de la base de datos SQL: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Crea un respaldo atómico y consistente de la base SQLite usando
+     * {@code VACUUM INTO}
+     * dentro de {@code <rutaCarpetaDatos>/backups/almacen_backup_YYYY-MM-DD.db},
+     * rotando automáticamente para conservar los últimos
+     * {@link #MAX_BACKUPS_DIARIOS} días.
+     */
+    public static synchronized File realizarBackupAutomatico() {
+        if (!"SQLITE".equals(motorActivo)) {
+            return null;
+        }
+        File archivoPrincipal = new File(rutaCarpetaDatos, "almacen_local.db");
+        if (!archivoPrincipal.exists()) {
+            return null;
+        }
+
+        File carpetaBackups = new File(rutaCarpetaDatos, "backups");
+        if (!carpetaBackups.exists() && !carpetaBackups.mkdirs()) {
+            return null;
+        }
+
+        String nombreDia = "almacen_backup_" + LocalDate.now().toString() + ".db";
+        File archivoDestino = new File(carpetaBackups, nombreDia);
+        File archivoTemp = new File(carpetaBackups, nombreDia + ".tmp");
+
+        try {
+            if (archivoTemp.exists()) {
+                Files.deleteIfExists(archivoTemp.toPath());
+            }
+
+            Connection conn = obtenerConexion();
+            String rutaEscapada = archivoTemp.getAbsolutePath().replace("'", "''");
+            try (Statement stBackup = conn.createStatement()) {
+                stBackup.execute("VACUUM INTO '" + rutaEscapada + "'");
+            }
+
+            Files.move(
+                    archivoTemp.toPath(),
+                    archivoDestino.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING);
+
+            rotarBackupsAntiguos(carpetaBackups);
+            return archivoDestino;
+        } catch (Exception ex) {
+            System.err.println("Aviso al generar backup automático de SQLite: " + ex.getMessage());
+            try {
+                Files.deleteIfExists(archivoTemp.toPath());
+            } catch (Exception exIgnorado) {
+                // Ignorar limpieza de archivo temporal fallido
+            }
+            return null;
+        }
+    }
+
+    private static void rotarBackupsAntiguos(File carpetaBackups) {
+        File[] archivos = carpetaBackups
+                .listFiles((dir, name) -> name.startsWith("almacen_backup_") && name.endsWith(".db"));
+        if (archivos == null || archivos.length <= MAX_BACKUPS_DIARIOS) {
+            return;
+        }
+        Arrays.sort(archivos, Comparator.comparing(File::getName).reversed());
+        for (int i = MAX_BACKUPS_DIARIOS; i < archivos.length; i++) {
+            archivos[i].delete();
         }
     }
 
@@ -345,10 +433,17 @@ public class ConexionBD {
         }
     }
 
-    public static void cerrarConexion() {
+    public static synchronized void cerrarConexion() {
         try {
             if (conexionUnica != null && !conexionUnica.isClosed()) {
-                if ("HSQLDB".equals(motorActivo)) {
+                if ("SQLITE".equals(motorActivo)) {
+                    realizarBackupAutomatico();
+                    try (Statement stWal = conexionUnica.createStatement()) {
+                        stWal.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+                    } catch (SQLException exWal) {
+                        // Continuar cierre normal si el checkpoint no aplica
+                    }
+                } else if ("HSQLDB".equals(motorActivo)) {
                     Statement st = conexionUnica.createStatement();
                     st.execute("SHUTDOWN");
                     st.close();

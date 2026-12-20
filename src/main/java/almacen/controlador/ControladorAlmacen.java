@@ -17,6 +17,7 @@ import almacen.util.FilaCargaStock;
 import almacen.util.LectorPlanillaExcel;
 import java.io.File;
 import java.io.IOException;
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -571,6 +572,9 @@ public class ControladorAlmacen {
             ventaEnCurso.setEstadoPago("PAGADA");
             ventaEnCurso.setSaldoPendiente(0.0);
         }
+
+        // Fijar la fecha y hora exacta en el instante real de confirmación del cobro
+        ventaEnCurso.setFechaHora(new Timestamp(System.currentTimeMillis()));
 
         int idGenerado = ventaDAO.registrarVentaTransaccional(ventaEnCurso);
         if (idGenerado > 0) {
