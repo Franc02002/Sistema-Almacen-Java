@@ -1,8 +1,8 @@
-#Este archivo ignora todas las carpetas y archivos de ambito privado
+# Configuración con credenciales privadas (mantener .env.example en el repositorio)
 .env
-.env.example
+!.env.example
 
-#BD
+# Base de datos local y temporales de pruebas
 datos_almacen/
 datos_test_temp/
 *.db
@@ -10,15 +10,17 @@ datos_test_temp/
 *.db-shm
 *.sqlite
 
-#Compilados, empaquetas y logs
+# Compilados, empaquetados, logs y dumps de la JVM
 target/
 dist/
 salida_exe/
 logs/
 *.class
 *.log
+hs_err_pid*.log
+replay_pid*.log
 
-#IDE y SO
+# IDE y SO
 .idea/
 *.iml
 .vscode/

@@ -4,12 +4,12 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>ar.edu.universidad</groupId>
+    <groupId>com.sistemaalmacen</groupId>
     <artifactId>sistema-almacen-java</artifactId>
-    <version>3.0.0</version>
+    <version>1.0.0</version>
     <packaging>jar</packaging>
 
-    <name>Sistema POS de Almacén v3.0 (Java 21 + Swing + Mercado Pago QR + Productos Pesables)</name>
+    <name>Sistema POS de Almacén v1.0 (Java 21 + Swing + Mercado Pago QR + Productos Pesables)</name>
     <description>Punto de Venta (POS) de escritorio en Java 21 con arquitectura en 3 capas (DAO, Lógica, Vista Swing), cálculo automático de productos pesables por monto en pesos ($) y cobros con QR Atendido de Mercado Pago mediante HttpClient (TLS 1.2+) y SwingWorker Polling.</description>
 
     <properties>

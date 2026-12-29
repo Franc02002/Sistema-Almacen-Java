@@ -140,6 +140,14 @@ public class ConfiguracionEnv {
         return "true".equalsIgnoreCase(val) || "1".equals(val);
     }
 
+    public static String getNombreNegocio() {
+        return obtener("NEGOCIO_NOMBRE", "Punto de Venta y Gestión de Stock");
+    }
+
+    public static String getContactoSoporte() {
+        return obtener("SOPORTE_CONTACTO", "Sistema POS de Almacén v1.0");
+    }
+
     /**
      * Verifica si las credenciales de Mercado Pago están configuradas con valores reales
      * (y no vacías ni con los placeholders de .env.example).

@@ -2,6 +2,7 @@ package almacen.vista;
 
 import almacen.conexion.ConexionBD;
 import almacen.controlador.ControladorAlmacen;
+import almacen.util.ConfiguracionEnv;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
@@ -22,7 +23,7 @@ import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 
 /**
- * Ventana Única Principal del Sistema de Gestión de Almacén y Punto de Venta (POS) v4.
+ * Ventana Única Principal del Sistema de Gestión de Almacén y Punto de Venta (POS) v1.0.
  * Calibrada automáticamente según el área útil de pantalla (getMaximumWindowBounds) para que
  * en notebooks de 14 pulgadas (1366x768 o 1920x1080 con escalado 125%-150%) ninguna botonera
  * quede oculta detrás de la barra de tareas de Windows.
@@ -58,7 +59,7 @@ public class VentanaMenuPrincipal extends JFrame {
     }
 
     private void configurarVentana() {
-        setTitle("Sistema Almacen v4");
+        setTitle("Sistema POS de Almacén v1.0");
 
         Rectangle areaUtil = EstiloUI.obtenerAreaPantallaUtil();
         int minAncho = Math.min(980, Math.max(820, areaUtil.width - 40));
@@ -131,7 +132,7 @@ public class VentanaMenuPrincipal extends JFrame {
         lblTitulo.setFont(EstiloUI.FUENTE_TITULO_MENU);
         lblTitulo.setForeground(Color.WHITE);
 
-        JLabel lblSubtitulo = new JLabel("Despensa Saya", SwingConstants.CENTER);
+        JLabel lblSubtitulo = new JLabel(ConfiguracionEnv.getNombreNegocio(), SwingConstants.CENTER);
         lblSubtitulo.setFont(new Font("SansSerif", Font.BOLD, 15));
         lblSubtitulo.setForeground(new Color(207, 226, 243));
 
@@ -185,7 +186,7 @@ public class VentanaMenuPrincipal extends JFrame {
         JPanel panelPie = new JPanel(new BorderLayout());
         panelPie.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
         panelPie.setBorder(BorderFactory.createEmptyBorder(2, 28, 12, 28));
-        JLabel lblPie = new JLabel("francocortes2002@gmail.com/2984664449");
+        JLabel lblPie = new JLabel(ConfiguracionEnv.getContactoSoporte());
         lblPie.setFont(new Font("SansSerif", Font.BOLD, 13));
         lblPie.setForeground(Color.DARK_GRAY);
         panelPie.add(lblPie, BorderLayout.WEST);
