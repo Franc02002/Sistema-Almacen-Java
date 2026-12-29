@@ -21,12 +21,20 @@ import org.slf4j.LoggerFactory;
 
 /**
  * DAO encargado de gestionar Clientes/Deudores (Cuentas Corrientes / "Fiado"),
- * consultar la deuda total acumulada y procesar transaccionalmente (ACID) los pagos
- * parciales o totales en orden FIFO usando {@link BigDecimal}, {@code try-with-resources}
+ * consultar la deuda total acumulada y procesar transaccionalmente (ACID) los
+ * pagos
+ * parciales o totales en orden FIFO usando {@link BigDecimal},
+ * {@code try-with-resources}
  * y {@link Statement#RETURN_GENERATED_KEYS}.
  */
 public class ClienteDeudorDAO {
 
+    // Logger es una clase que se usa para guardar todo evento anormal que puede
+    // suceder durante la ejecucion del programa,
+    // Reemplaza el print ya que a nivel real el usuario no mira la consola, cada
+    // error queda guardado en un archivo comun por ser static y
+    // luego podra revisarse ese archivo para saber que tipo de error ocurrio junto
+    // con todo el stacktrace (traza de llamadas) de la funcion.
     private static final Logger LOGGER = LoggerFactory.getLogger(ClienteDeudorDAO.class);
     private final VentaDAO ventaDAO;
 
@@ -36,16 +44,30 @@ public class ClienteDeudorDAO {
 
     public int insertarCliente(ClienteDeudor cliente) {
         String sql = "INSERT INTO CLIENTE_DEUDOR (nombre_completo, documento_dni, telefono, direccion, activo) "
-                   + "VALUES (?, ?, ?, ?, TRUE)";
+                + "VALUES (?, ?, ?, ?, TRUE)";
         try {
+            // conn es la conexion a la BD, se mantiene durante toda la ejecucion para
+            // preservas las propiedades ACID
             Connection conn = ConexionBD.obtenerConexion();
+            // ps precompila una plantilla de consulta SQL con signos "?" en lugar de
+            // valores y devuelve un objeto PreparedStatement
+            // el parametro sql es la consulta SQL que se va a ejecutar
+            // Statement.RETURN_GENERATED_KEYS es un parametro que indica que se debe
+            // devolver el id generado por la consulta
+            // esto es util para obtener el id del cliente que se acaba de insertar
             try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, cliente.getNombreCompleto().trim());
                 ps.setString(2, cliente.getDocumentoDni() != null ? cliente.getDocumentoDni().trim() : "");
                 ps.setString(3, cliente.getTelefono() != null ? cliente.getTelefono().trim() : "");
                 ps.setString(4, cliente.getDireccion() != null ? cliente.getDireccion().trim() : "");
+                // executeUpdate ejecuta la sentencia y modifica la base de datos
+                // Retorna 1 si actualizo o inserto
+                // Retorna 0 si no se encontro coincidente para agregar/actualizar
+                // Retorna N si se modifico o borro varias filas a la vez
                 int filas = ps.executeUpdate();
                 if (filas > 0) {
+                    // Este bloque se encarga de rescatar el ID que la BD le asigno al nuevo
+                    // registro para posteriormete asignarselo al objeto Cliente.
                     try (ResultSet rsKeys = ps.getGeneratedKeys()) {
                         if (rsKeys.next()) {
                             int idGenerado = rsKeys.getInt(1);
@@ -58,12 +80,13 @@ public class ClienteDeudorDAO {
         } catch (SQLException e) {
             LOGGER.error("Error al insertar cliente deudor '{}'", cliente.getNombreCompleto(), e);
         }
+        // Indicador de que el alto fallo.
         return -1;
     }
 
     public boolean actualizarCliente(ClienteDeudor cliente) {
         String sql = "UPDATE CLIENTE_DEUDOR SET nombre_completo = ?, documento_dni = ?, "
-                   + "telefono = ?, direccion = ? WHERE id_cliente = ?";
+                + "telefono = ?, direccion = ? WHERE id_cliente = ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -83,17 +106,17 @@ public class ClienteDeudorDAO {
     public List<ClienteDeudor> listarClientesConDeuda() {
         List<ClienteDeudor> lista = new ArrayList<>();
         String sql = "SELECT c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo, "
-                   + "COALESCE(SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' THEN v.saldo_pendiente ELSE 0 END), 0) AS deuda_total, "
-                   + "SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' AND v.saldo_pendiente > 0 THEN 1 ELSE 0 END) AS tickets_pendientes "
-                   + "FROM CLIENTE_DEUDOR c "
-                   + "LEFT JOIN VENTA v ON c.id_cliente = v.id_cliente "
-                   + "WHERE c.activo = TRUE "
-                   + "GROUP BY c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo "
-                   + "ORDER BY deuda_total DESC, c.nombre_completo ASC";
+                + "COALESCE(SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' THEN v.saldo_pendiente ELSE 0 END), 0) AS deuda_total, "
+                + "SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' AND v.saldo_pendiente > 0 THEN 1 ELSE 0 END) AS tickets_pendientes "
+                + "FROM CLIENTE_DEUDOR c "
+                + "LEFT JOIN VENTA v ON c.id_cliente = v.id_cliente "
+                + "WHERE c.activo = TRUE "
+                + "GROUP BY c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo "
+                + "ORDER BY deuda_total DESC, c.nombre_completo ASC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql);
-                 ResultSet rs = ps.executeQuery()) {
+                    ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     lista.add(mapearClienteConDeuda(rs));
                 }
@@ -104,21 +127,20 @@ public class ClienteDeudorDAO {
         return lista;
     }
 
-    /**
-     * Consulta directamente por clave primaria un cliente activo junto con su saldo actual,
-     * evitando escanear toda la tabla de clientes.
-     */
+    // Consulta directamente por clave primaria un cliente activo junto con su saldo
+    // actual,evitando escanear toda la tabla de clientes.
+
     public ClienteDeudor buscarPorId(int idCliente) {
         if (idCliente <= 0) {
             return null;
         }
         String sql = "SELECT c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo, "
-                   + "COALESCE(SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' THEN v.saldo_pendiente ELSE 0 END), 0) AS deuda_total, "
-                   + "SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' AND v.saldo_pendiente > 0 THEN 1 ELSE 0 END) AS tickets_pendientes "
-                   + "FROM CLIENTE_DEUDOR c "
-                   + "LEFT JOIN VENTA v ON c.id_cliente = v.id_cliente "
-                   + "WHERE c.id_cliente = ? AND c.activo = TRUE "
-                   + "GROUP BY c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo";
+                + "COALESCE(SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' THEN v.saldo_pendiente ELSE 0 END), 0) AS deuda_total, "
+                + "SUM(CASE WHEN v.estado_pago = 'PENDIENTE_PAGO' AND v.saldo_pendiente > 0 THEN 1 ELSE 0 END) AS tickets_pendientes "
+                + "FROM CLIENTE_DEUDOR c "
+                + "LEFT JOIN VENTA v ON c.id_cliente = v.id_cliente "
+                + "WHERE c.id_cliente = ? AND c.activo = TRUE "
+                + "GROUP BY c.id_cliente, c.nombre_completo, c.documento_dni, c.telefono, c.direccion, c.activo";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -140,9 +162,9 @@ public class ClienteDeudorDAO {
             return null;
         }
         String sql = "SELECT id_cliente, nombre_completo, documento_dni, telefono, direccion, activo "
-                   + "FROM CLIENTE_DEUDOR "
-                   + "WHERE activo = TRUE AND LOWER(TRIM(documento_dni)) = LOWER(TRIM(?)) AND id_cliente <> ? "
-                   + "LIMIT 1";
+                + "FROM CLIENTE_DEUDOR "
+                + "WHERE activo = TRUE AND LOWER(TRIM(documento_dni)) = LOWER(TRIM(?)) AND id_cliente <> ? "
+                + "LIMIT 1";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -156,8 +178,7 @@ public class ClienteDeudorDAO {
                                 rs.getString("documento_dni"),
                                 rs.getString("telefono"),
                                 rs.getString("direccion"),
-                                rs.getBoolean("activo")
-                        );
+                                rs.getBoolean("activo"));
                     }
                 }
             }
@@ -172,9 +193,9 @@ public class ClienteDeudorDAO {
             return null;
         }
         String sql = "SELECT id_cliente, nombre_completo, documento_dni, telefono, direccion, activo "
-                   + "FROM CLIENTE_DEUDOR "
-                   + "WHERE activo = TRUE AND LOWER(TRIM(nombre_completo)) = LOWER(TRIM(?)) AND id_cliente <> ? "
-                   + "LIMIT 1";
+                + "FROM CLIENTE_DEUDOR "
+                + "WHERE activo = TRUE AND LOWER(TRIM(nombre_completo)) = LOWER(TRIM(?)) AND id_cliente <> ? "
+                + "LIMIT 1";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -188,8 +209,7 @@ public class ClienteDeudorDAO {
                                 rs.getString("documento_dni"),
                                 rs.getString("telefono"),
                                 rs.getString("direccion"),
-                                rs.getBoolean("activo")
-                        );
+                                rs.getBoolean("activo"));
                     }
                 }
             }
@@ -200,7 +220,8 @@ public class ClienteDeudorDAO {
     }
 
     /**
-     * Desactiva lógicamente a un cliente únicamente si su deuda pendiente total es exactamente $0.00.
+     * Desactiva lógicamente a un cliente únicamente si su deuda pendiente total es
+     * exactamente $0.00.
      */
     public boolean desactivarClienteSinDeuda(int idCliente) {
         if (idCliente <= 0) {
@@ -212,7 +233,7 @@ public class ClienteDeudorDAO {
             conn.setAutoCommit(false);
 
             String sqlDeuda = "SELECT COALESCE(SUM(saldo_pendiente), 0) AS deuda FROM VENTA "
-                            + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0";
+                    + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0";
             try (PreparedStatement psDeuda = conn.prepareStatement(sqlDeuda)) {
                 psDeuda.setInt(1, idCliente);
                 try (ResultSet rs = psDeuda.executeQuery()) {
@@ -254,10 +275,10 @@ public class ClienteDeudorDAO {
     public List<Venta> listarTicketsPendientesPorCliente(int idCliente) {
         List<Venta> tickets = new ArrayList<>();
         String sql = "SELECT id_venta, fecha_hora, monto_total, cantidad_items, "
-                   + "metodo_pago, estado_pago, id_cliente, saldo_pendiente "
-                   + "FROM VENTA "
-                   + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0 "
-                   + "ORDER BY fecha_hora ASC, id_venta ASC";
+                + "metodo_pago, estado_pago, id_cliente, saldo_pendiente "
+                + "FROM VENTA "
+                + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0 "
+                + "ORDER BY fecha_hora ASC, id_venta ASC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             Map<Integer, Venta> mapaPorId = new HashMap<>();
@@ -294,11 +315,11 @@ public class ClienteDeudorDAO {
     public List<PagoDeuda> listarHistorialPagosCliente(int idCliente) {
         List<PagoDeuda> pagos = new ArrayList<>();
         String sql = "SELECT p.id_pago, p.id_cliente, c.nombre_completo, p.fecha_hora, "
-                   + "p.monto_entregado, p.metodo_pago, p.saldo_anterior, p.saldo_restante, p.observacion "
-                   + "FROM PAGO_DEUDA p "
-                   + "INNER JOIN CLIENTE_DEUDOR c ON p.id_cliente = c.id_cliente "
-                   + "WHERE p.id_cliente = ? "
-                   + "ORDER BY p.fecha_hora DESC, p.id_pago DESC";
+                + "p.monto_entregado, p.metodo_pago, p.saldo_anterior, p.saldo_restante, p.observacion "
+                + "FROM PAGO_DEUDA p "
+                + "INNER JOIN CLIENTE_DEUDOR c ON p.id_cliente = c.id_cliente "
+                + "WHERE p.id_cliente = ? "
+                + "ORDER BY p.fecha_hora DESC, p.id_pago DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -326,11 +347,12 @@ public class ClienteDeudorDAO {
     }
 
     /**
-     * Registra un pago parcial o total sobre la deuda de un cliente de forma transaccional (ACID)
+     * Registra un pago parcial o total sobre la deuda de un cliente de forma
+     * transaccional (ACID)
      * utilizando aritmética decimal exacta ({@link BigDecimal}) e imputación FIFO.
      */
     public PagoDeuda registrarPagoParcialTransaccional(int idCliente, double montoEntregado,
-                                                       String metodoPago, String notaAdicional) {
+            String metodoPago, String notaAdicional) {
         if (Double.isNaN(montoEntregado) || Double.isInfinite(montoEntregado) || montoEntregado <= 0) {
             return null;
         }
@@ -345,8 +367,8 @@ public class ClienteDeudorDAO {
             conn.setAutoCommit(false);
 
             String sqlTickets = "SELECT id_venta, saldo_pendiente FROM VENTA "
-                              + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0 "
-                              + "ORDER BY fecha_hora ASC, id_venta ASC";
+                    + "WHERE id_cliente = ? AND estado_pago = 'PENDIENTE_PAGO' AND saldo_pendiente > 0 "
+                    + "ORDER BY fecha_hora ASC, id_venta ASC";
 
             List<Integer> idsTickets = new ArrayList<>();
             List<BigDecimal> saldosTickets = new ArrayList<>();
@@ -440,7 +462,7 @@ public class ClienteDeudorDAO {
             int idPagoGenerado = -1;
 
             String sqlInsertPago = "INSERT INTO PAGO_DEUDA (id_cliente, fecha_hora, monto_entregado, metodo_pago, "
-                                 + "saldo_anterior, saldo_restante, observacion) VALUES (?, ?, ?, ?, ?, ?, ?)";
+                    + "saldo_anterior, saldo_restante, observacion) VALUES (?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement psPago = conn.prepareStatement(sqlInsertPago, Statement.RETURN_GENERATED_KEYS)) {
                 psPago.setInt(1, idCliente);
                 psPago.setTimestamp(2, ahora);
@@ -509,8 +531,7 @@ public class ClienteDeudorDAO {
                 rs.getString("documento_dni"),
                 rs.getString("telefono"),
                 rs.getString("direccion"),
-                rs.getBoolean("activo")
-        );
+                rs.getBoolean("activo"));
         c.setDeudaTotalActualDecimal(MonedaUtil.redondearMoneda(rs.getDouble("deuda_total")));
         c.setCantidadTicketsPendientes(rs.getInt("tickets_pendientes"));
         return c;
