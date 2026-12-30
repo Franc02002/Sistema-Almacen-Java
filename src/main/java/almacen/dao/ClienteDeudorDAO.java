@@ -353,6 +353,11 @@ public class ClienteDeudorDAO {
      */
     public PagoDeuda registrarPagoParcialTransaccional(int idCliente, double montoEntregado,
             String metodoPago, String notaAdicional) {
+        return registrarPagoParcialTransaccional(idCliente, montoEntregado, metodoPago, notaAdicional, null, "");
+    }
+
+    public PagoDeuda registrarPagoParcialTransaccional(int idCliente, double montoEntregado,
+            String metodoPago, String notaAdicional, Integer idTurno, String usuarioNombre) {
         if (Double.isNaN(montoEntregado) || Double.isInfinite(montoEntregado) || montoEntregado <= 0) {
             return null;
         }
@@ -462,7 +467,8 @@ public class ClienteDeudorDAO {
             int idPagoGenerado = -1;
 
             String sqlInsertPago = "INSERT INTO PAGO_DEUDA (id_cliente, fecha_hora, monto_entregado, metodo_pago, "
-                    + "saldo_anterior, saldo_restante, observacion) VALUES (?, ?, ?, ?, ?, ?, ?)";
+                    + "saldo_anterior, saldo_restante, observacion, id_turno, usuario_nombre) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
             try (PreparedStatement psPago = conn.prepareStatement(sqlInsertPago, Statement.RETURN_GENERATED_KEYS)) {
                 psPago.setInt(1, idCliente);
                 psPago.setTimestamp(2, ahora);
@@ -471,6 +477,12 @@ public class ClienteDeudorDAO {
                 psPago.setDouble(5, deudaTotalAnterior.doubleValue());
                 psPago.setDouble(6, saldoTotalRestante.doubleValue());
                 psPago.setString(7, observacionFinal);
+                if (idTurno != null && idTurno.intValue() > 0) {
+                    psPago.setInt(8, idTurno.intValue());
+                } else {
+                    psPago.setNull(8, java.sql.Types.INTEGER);
+                }
+                psPago.setString(9, usuarioNombre != null ? usuarioNombre.trim() : "");
                 psPago.executeUpdate();
 
                 try (ResultSet rsKeys = psPago.getGeneratedKeys()) {

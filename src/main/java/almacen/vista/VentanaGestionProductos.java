@@ -79,6 +79,7 @@ public class VentanaGestionProductos extends JPanel {
     private List<Producto> listaProductosCache;
     private List<Producto> listaProductosVisibles;
     private String codigoEnEdicion;
+    private JButton btnEliminarProducto;
 
     public VentanaGestionProductos(ControladorAlmacen controlador, VentanaMenuPrincipal navegador) {
         this.controlador = controlador;
@@ -126,8 +127,8 @@ public class VentanaGestionProductos extends JPanel {
 
         lblModoFormulario = new JLabel("MODO: ALTA DE NUEVO PRODUCTO", SwingConstants.CENTER);
         lblModoFormulario.setOpaque(true);
-        lblModoFormulario.setBackground(new Color(232, 245, 233));
-        lblModoFormulario.setForeground(new Color(27, 94, 32));
+        lblModoFormulario.setBackground(EstiloUI.colorSuperficieExito());
+        lblModoFormulario.setForeground(EstiloUI.colorTextoExito());
         lblModoFormulario.setFont(new Font("SansSerif", Font.BOLD, 12));
         lblModoFormulario.setBorder(BorderFactory.createEmptyBorder(5, 6, 5, 6));
         contenedorIzquierdo.add(lblModoFormulario, BorderLayout.NORTH);
@@ -201,8 +202,21 @@ public class VentanaGestionProductos extends JPanel {
         filaSecundariaForm.add(btnDuplicarVariante);
         filaSecundariaForm.add(btnLimpiar);
 
+        btnEliminarProducto = new JButton("ELIMINAR PRODUCTO SELECCIONADO");
+        btnEliminarProducto.setFont(new Font("SansSerif", Font.BOLD, 12));
+        btnEliminarProducto.setBackground(EstiloUI.COLOR_BOTON_PELIGRO);
+        btnEliminarProducto.setForeground(Color.WHITE);
+        btnEliminarProducto.setFocusPainted(false);
+        btnEliminarProducto.setEnabled(false);
+        btnEliminarProducto.setToolTipText("Baja controlada del producto seleccionado (solo ADMIN / ENCARGADO, con confirmación robusta)");
+
+        JPanel bloqueSecundario = new JPanel(new GridLayout(2, 1, 0, 6));
+        bloqueSecundario.setOpaque(false);
+        bloqueSecundario.add(filaSecundariaForm);
+        bloqueSecundario.add(btnEliminarProducto);
+
         panelBotonesForm.add(btnGuardar, BorderLayout.NORTH);
-        panelBotonesForm.add(filaSecundariaForm, BorderLayout.SOUTH);
+        panelBotonesForm.add(bloqueSecundario, BorderLayout.SOUTH);
         contenedorIzquierdo.add(panelBotonesForm, BorderLayout.SOUTH);
 
         contenedorIzquierdo.setPreferredSize(new Dimension(355, 520));
@@ -249,7 +263,7 @@ public class VentanaGestionProductos extends JPanel {
             }
         };
 
-        tablaProductos = new JTable(modeloTabla);
+        tablaProductos = EstiloUI.crearTabla(modeloTabla);
         EstiloUI.configurarTabla(tablaProductos);
         tablaProductos.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         tablaProductos.getColumnModel().getColumn(0).setPreferredWidth(110);
@@ -267,11 +281,11 @@ public class VentanaGestionProductos extends JPanel {
         Runnable actualizarEtiquetasModalidad = () -> {
             if (chkEsPesable.isSelected()) {
                 lblPrecioDinamico.setText("Precio x 1 Kg ($/Kg):");
-                lblPrecioDinamico.setForeground(EstiloUI.COLOR_BOTON_PRIMARIO);
+                lblPrecioDinamico.setForeground(EstiloUI.colorTextoInfo());
                 lblStockDinamico.setText("Stock Actual (Kg):");
             } else {
                 lblPrecioDinamico.setText("Precio Venta ($ c/u):");
-                lblPrecioDinamico.setForeground(Color.BLACK);
+                lblPrecioDinamico.setForeground(EstiloUI.colorTextoPrincipal());
                 lblStockDinamico.setText("Stock Actual (Unid.):");
             }
         };
@@ -311,6 +325,7 @@ public class VentanaGestionProductos extends JPanel {
         btnGuardar.addActionListener(e -> guardarProductoActual());
         btnDuplicarVariante.addActionListener(e -> prepararDuplicadoControladoComoVariante());
         btnLimpiar.addActionListener(e -> limpiarFormulario());
+        btnEliminarProducto.addActionListener(e -> abrirDialogoEliminarProductoRobusto());
         btnRefrescar.addActionListener(e -> cargarTablaCatalogo());
     }
 
@@ -349,14 +364,14 @@ public class VentanaGestionProductos extends JPanel {
                 if ("REPONER STOCK".equalsIgnoreCase(estado)) {
                     lbl.setFont(new Font("SansSerif", Font.BOLD, 13));
                     if (!isSelected) {
-                        lbl.setBackground(new Color(255, 235, 238));
-                        lbl.setForeground(new Color(183, 28, 28));
+                        lbl.setBackground(EstiloUI.colorSuperficiePeligro());
+                        lbl.setForeground(EstiloUI.colorTextoPeligro());
                     }
                 } else {
                     lbl.setFont(new Font("SansSerif", Font.BOLD, 13));
                     if (!isSelected) {
-                        lbl.setBackground(Color.WHITE);
-                        lbl.setForeground(new Color(46, 125, 50));
+                        lbl.setBackground(EstiloUI.colorTablaFondo());
+                        lbl.setForeground(EstiloUI.colorTextoExito());
                     }
                 }
                 return lbl;
@@ -367,8 +382,8 @@ public class VentanaGestionProductos extends JPanel {
     private void cargarProductoEnFormularioParaEdicion(Producto p, Runnable actualizarEtiquetasModalidad) {
         this.codigoEnEdicion = p.getCodigoBarras();
         lblModoFormulario.setText("MODO: EDITANDO [" + p.getCodigoBarras() + "]");
-        lblModoFormulario.setBackground(new Color(227, 242, 253));
-        lblModoFormulario.setForeground(new Color(13, 71, 161));
+        lblModoFormulario.setBackground(EstiloUI.colorSuperficieInfo());
+        lblModoFormulario.setForeground(EstiloUI.colorTextoInfo());
 
         txtCodigoBarras.setText(p.getCodigoBarras());
         txtNombre.setText(p.getNombre());
@@ -382,6 +397,178 @@ public class VentanaGestionProductos extends JPanel {
         txtStockMinimo.setText(p.esProductoPesable()
                 ? String.format("%.3f", Double.valueOf(p.getStockMinimo())).replace(",", ".")
                 : String.valueOf((int) Math.round(p.getStockMinimo())));
+        actualizarEstadoBotonEliminar();
+    }
+
+    private void actualizarEstadoBotonEliminar() {
+        if (btnEliminarProducto != null) {
+            boolean habilitado = codigoEnEdicion != null
+                    && !codigoEnEdicion.trim().isEmpty()
+                    && controlador.puedeGestionarProductosActual();
+            btnEliminarProducto.setEnabled(habilitado);
+        }
+    }
+
+    /**
+     * Diálogo modal de eliminación robusta (solo ADMIN o ENCARGADO):
+     * muestra la ficha completa del producto, advierte si posee stock activo,
+     * exige motivo obligatorio y obliga a escribir "ELIMINAR" o el código de barras
+     * para habilitar la confirmación final.
+     */
+    private void abrirDialogoEliminarProductoRobusto() {
+        if (!controlador.puedeGestionarProductosActual()) {
+            JOptionPane.showMessageDialog(this,
+                    "Solo los usuarios con rol ADMIN o ENCARGADO pueden eliminar productos.",
+                    "Permiso Insuficiente", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (codigoEnEdicion == null || codigoEnEdicion.trim().isEmpty()) {
+            JOptionPane.showMessageDialog(this,
+                    "Seleccione primero en la tabla el producto que desea eliminar.",
+                    "Ningún Producto Seleccionado", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        Producto prod = controlador.buscarProductoPorCodigo(codigoEnEdicion);
+        if (prod == null) {
+            JOptionPane.showMessageDialog(this, "El producto seleccionado ya no se encuentra activo.");
+            limpiarFormulario();
+            cargarTablaCatalogo();
+            return;
+        }
+
+        Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
+        final JDialog dlg = new JDialog(
+                ventanaPadre,
+                "Confirmación Robusta — Eliminar Producto",
+                JDialog.ModalityType.APPLICATION_MODAL);
+        dlg.setLayout(new BorderLayout(10, 10));
+        dlg.getContentPane().setBackground(EstiloUI.colorFondoVentana());
+
+        JPanel panelNorte = new JPanel(new GridLayout(2, 1, 2, 2));
+        panelNorte.setBackground(EstiloUI.COLOR_BOTON_PELIGRO);
+        panelNorte.setBorder(BorderFactory.createEmptyBorder(12, 16, 12, 16));
+        JLabel lblTit = new JLabel("ELIMINAR PRODUCTO DEL CATÁLOGO", SwingConstants.CENTER);
+        lblTit.setFont(new Font("SansSerif", Font.BOLD, 17));
+        lblTit.setForeground(Color.WHITE);
+        JLabel lblSub = new JLabel("Baja segura: quita el artículo de ventas pero conserva tickets e historial",
+                SwingConstants.CENTER);
+        lblSub.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        lblSub.setForeground(new Color(255, 235, 238));
+        panelNorte.add(lblTit);
+        panelNorte.add(lblSub);
+        dlg.add(panelNorte, BorderLayout.NORTH);
+
+        JPanel panelCentro = new JPanel(new GridBagLayout());
+        panelCentro.setBackground(EstiloUI.colorSuperficie());
+        panelCentro.setBorder(BorderFactory.createEmptyBorder(12, 18, 12, 18));
+
+        GridBagConstraints g = new GridBagConstraints();
+        g.gridx = 0;
+        g.weightx = 1.0;
+        g.fill = GridBagConstraints.HORIZONTAL;
+        g.insets = new Insets(4, 2, 4, 2);
+
+        JPanel ficha = new JPanel(new GridLayout(0, 1, 2, 2));
+        ficha.setBackground(EstiloUI.colorSuperficieSuave());
+        ficha.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_PELIGRO, 1),
+                BorderFactory.createEmptyBorder(8, 10, 8, 10)));
+        ficha.add(new JLabel("Código de barras : " + prod.getCodigoBarras()));
+        ficha.add(new JLabel("Producto         : " + prod.getNombre()));
+        ficha.add(new JLabel("Categoría        : " + prod.getCategoria()));
+        ficha.add(new JLabel(String.format("Precio actual    : $ %.2f", Double.valueOf(prod.getPrecioUnitario()))));
+        ficha.add(new JLabel("Stock actual     : " + prod.getStockFormateado()));
+        g.gridy = 0;
+        panelCentro.add(ficha, g);
+
+        int filaG = 1;
+        if (prod.getStockActual() > 0.0) {
+            JLabel lblAlertaStock = new JLabel(
+                    "ATENCIÓN: Este producto aún tiene " + prod.getStockFormateado()
+                            + " en stock y dejará de estar disponible para la venta.");
+            lblAlertaStock.setOpaque(true);
+            lblAlertaStock.setBackground(EstiloUI.colorSuperficieAdvertencia());
+            lblAlertaStock.setForeground(EstiloUI.colorTextoAdvertencia());
+            lblAlertaStock.setFont(new Font("SansSerif", Font.BOLD, 12));
+            lblAlertaStock.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+            g.gridy = filaG++;
+            panelCentro.add(lblAlertaStock, g);
+        }
+
+        JLabel lblMotivo = new JLabel("1. Motivo de eliminación (obligatorio, mín. 3 caracteres):");
+        lblMotivo.setFont(EstiloUI.FUENTE_ETIQUETA);
+        g.gridy = filaG++;
+        panelCentro.add(lblMotivo, g);
+
+        final JTextField txtMotivo = new JTextField(28);
+        txtMotivo.setFont(EstiloUI.FUENTE_CAMPO);
+        g.gridy = filaG++;
+        panelCentro.add(txtMotivo, g);
+
+        JLabel lblConf = new JLabel(
+                "2. Para confirmar y evitar borrados por error, escriba ELIMINAR o el código ["
+                        + prod.getCodigoBarras() + "]:");
+        lblConf.setFont(EstiloUI.FUENTE_ETIQUETA);
+        g.gridy = filaG++;
+        panelCentro.add(lblConf, g);
+
+        final JTextField txtConfirmacion = new JTextField(28);
+        txtConfirmacion.setFont(new Font("SansSerif", Font.BOLD, 15));
+        g.gridy = filaG++;
+        panelCentro.add(txtConfirmacion, g);
+
+        dlg.add(panelCentro, BorderLayout.CENTER);
+
+        JPanel panelSur = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 8));
+        panelSur.setBackground(EstiloUI.colorFondoVentana());
+
+        JButton btnCancelar = new JButton("Cancelar");
+        btnCancelar.setFont(EstiloUI.FUENTE_ETIQUETA);
+        btnCancelar.addActionListener(e -> dlg.dispose());
+
+        final JButton btnConfirmarBaja = new JButton("CONFIRMAR ELIMINACIÓN");
+        btnConfirmarBaja.setFont(new Font("SansSerif", Font.BOLD, 13));
+        btnConfirmarBaja.setBackground(EstiloUI.COLOR_BOTON_PELIGRO);
+        btnConfirmarBaja.setForeground(Color.WHITE);
+        btnConfirmarBaja.setEnabled(false);
+
+        Runnable validarHabilitacion = () -> {
+            String mot = txtMotivo.getText().trim();
+            String confTxt = txtConfirmacion.getText().trim();
+            boolean textoOk = "ELIMINAR".equalsIgnoreCase(confTxt)
+                    || prod.getCodigoBarras().equalsIgnoreCase(confTxt);
+            btnConfirmarBaja.setEnabled(mot.length() >= 3 && textoOk);
+        };
+
+        DocumentListener dl = new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { validarHabilitacion.run(); }
+            @Override public void removeUpdate(DocumentEvent e) { validarHabilitacion.run(); }
+            @Override public void changedUpdate(DocumentEvent e) { validarHabilitacion.run(); }
+        };
+        txtMotivo.getDocument().addDocumentListener(dl);
+        txtConfirmacion.getDocument().addDocumentListener(dl);
+
+        btnConfirmarBaja.addActionListener(e -> {
+            String rta = controlador.eliminarProducto(prod.getCodigoBarras(), txtMotivo.getText().trim());
+            dlg.dispose();
+            if (rta.startsWith("OK:")) {
+                JOptionPane.showMessageDialog(VentanaGestionProductos.this, rta,
+                        "Producto Eliminado", JOptionPane.INFORMATION_MESSAGE);
+                limpiarFormulario();
+                cargarTablaCatalogo();
+            } else {
+                JOptionPane.showMessageDialog(VentanaGestionProductos.this, rta,
+                        "No se pudo eliminar", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        panelSur.add(btnCancelar);
+        panelSur.add(btnConfirmarBaja);
+        dlg.add(panelSur, BorderLayout.SOUTH);
+
+        EstiloUI.ajustarDialogoAPantalla(dlg, this, 560, 440, 500, 390);
+        dlg.setVisible(true);
     }
 
     /**
@@ -397,9 +584,10 @@ public class VentanaGestionProductos extends JPanel {
             return;
         }
         this.codigoEnEdicion = null;
+        actualizarEstadoBotonEliminar();
         lblModoFormulario.setText("MODO: NUEVA VARIANTE (ASIGNE NUEVO CÓDIGO)");
-        lblModoFormulario.setBackground(new Color(255, 243, 224));
-        lblModoFormulario.setForeground(new Color(230, 81, 0));
+        lblModoFormulario.setBackground(EstiloUI.colorSuperficieAdvertencia());
+        lblModoFormulario.setForeground(EstiloUI.colorTextoAdvertencia());
 
         txtCodigoBarras.setText("");
         if (!nombreBase.toLowerCase().contains("variante")) {
@@ -526,7 +714,7 @@ public class VentanaGestionProductos extends JPanel {
             }
         };
 
-        final JTable tablaSimilares = new JTable(modeloSimilares);
+        final JTable tablaSimilares = EstiloUI.crearTabla(modeloSimilares);
         EstiloUI.configurarTabla(tablaSimilares);
         tablaSimilares.getColumnModel().getColumn(0).setMaxWidth(72);
         tablaSimilares.getColumnModel().getColumn(1).setPreferredWidth(270);
@@ -1006,16 +1194,17 @@ public class VentanaGestionProductos extends JPanel {
 
     private void limpiarFormulario() {
         this.codigoEnEdicion = null;
+        actualizarEstadoBotonEliminar();
         lblModoFormulario.setText("MODO: ALTA DE NUEVO PRODUCTO");
-        lblModoFormulario.setBackground(new Color(232, 245, 233));
-        lblModoFormulario.setForeground(new Color(27, 94, 32));
+        lblModoFormulario.setBackground(EstiloUI.colorSuperficieExito());
+        lblModoFormulario.setForeground(EstiloUI.colorTextoExito());
 
         txtCodigoBarras.setText("");
         txtNombre.setText("");
         cmbCategoria.setSelectedIndex(0);
         chkEsPesable.setSelected(false);
         lblPrecioDinamico.setText("Precio Venta ($ c/u):");
-        lblPrecioDinamico.setForeground(Color.BLACK);
+        lblPrecioDinamico.setForeground(EstiloUI.colorTextoPrincipal());
         lblStockDinamico.setText("Stock Actual (Unid.):");
         txtPrecio.setText("0.00");
         txtStockInicial.setText("0");

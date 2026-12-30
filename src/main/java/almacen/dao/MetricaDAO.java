@@ -32,7 +32,8 @@ public class MetricaDAO {
 
     private BigDecimal obtenerMontoEnIntervaloDecimal(Timestamp inicioInclusivo, Timestamp finExclusivo) {
         BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
-        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
+        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA "
+                   + "WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora < ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -52,7 +53,8 @@ public class MetricaDAO {
 
     public double obtenerMontoEnRango(Timestamp inicio, Timestamp fin) {
         BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
-        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora <= ?";
+        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA "
+                   + "WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora <= ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -131,7 +133,7 @@ public class MetricaDAO {
                    + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
                    + "FROM PRODUCTO p "
                    + "INNER JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
-                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta " + filtroJoin
+                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' " + filtroJoin
                    + "WHERE p.activo = TRUE "
                    + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                    + "HAVING COALESCE(SUM(d.subtotal), 0) > 0 "
@@ -177,17 +179,18 @@ public class MetricaDAO {
                 + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado "
                 + "FROM PRODUCTO p "
                 + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
-                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.fecha_hora >= ? AND v.fecha_hora < ? "
+                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' AND v.fecha_hora >= ? AND v.fecha_hora < ? "
                 + "WHERE p.activo = TRUE "
                 + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                 + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
                 + "LIMIT ?";
         } else {
             sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
-                + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
-                + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.cantidad ELSE 0 END), 0) AS unidades_vendidas, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado "
                 + "FROM PRODUCTO p "
                 + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' "
                 + "WHERE p.activo = TRUE "
                 + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                 + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
@@ -233,7 +236,7 @@ public class MetricaDAO {
         List<ResumenMetricaDia> desglose = new ArrayList<>();
         String sqlDia = "SELECT COUNT(*) AS tickets, COALESCE(SUM(cantidad_items), 0) AS unidades, "
                       + "COALESCE(SUM(monto_total), 0) AS monto "
-                      + "FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
+                      + "FROM VENTA WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora < ?";
 
         try {
             Connection conn = ConexionBD.obtenerConexion();
@@ -275,7 +278,7 @@ public class MetricaDAO {
 
     public List<LocalDate> listarLunesDeSemanasExistentes() {
         Set<LocalDate> lunesUnicos = new LinkedHashSet<>();
-        String sql = "SELECT fecha_hora FROM VENTA ORDER BY fecha_hora DESC";
+        String sql = "SELECT fecha_hora FROM VENTA WHERE estado_pago <> 'ANULADA' ORDER BY fecha_hora DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql);

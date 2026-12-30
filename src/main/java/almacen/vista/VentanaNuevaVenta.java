@@ -3,10 +3,15 @@ package almacen.vista;
 import almacen.controlador.ControladorAlmacen;
 import almacen.modelo.ClienteDeudor;
 import almacen.modelo.DetalleVenta;
+import almacen.modelo.PagoVenta;
 import almacen.modelo.Producto;
 import almacen.modelo.ResultadoCobroMP;
+import almacen.modelo.Usuario;
 import almacen.modelo.Venta;
 import almacen.util.MonedaUtil;
+import java.awt.print.PrinterException;
+import java.util.Arrays;
+import javax.swing.JPasswordField;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -234,7 +239,7 @@ public class VentanaNuevaVenta extends JPanel {
             }
         };
 
-        tablaVenta = new JTable(modeloTabla);
+        tablaVenta = EstiloUI.crearTabla(modeloTabla);
         configurarTablaCarritoAltaVisibilidad();
 
         JScrollPane scrollTabla = new JScrollPane(tablaVenta);
@@ -278,6 +283,7 @@ public class VentanaNuevaVenta extends JPanel {
             "MERCADO PAGO QR",
             "TARJETA DE DÉBITO/CREDITO",
             "TRANSFERENCIA",
+            "PAGO MIXTO",
             "FIADO"
         });
         cmbMetodoPago.setFont(new Font("SansSerif", Font.BOLD, 15));
@@ -343,7 +349,7 @@ public class VentanaNuevaVenta extends JPanel {
 
         lblTotalPagar = new JLabel("TOTAL: $ 0.00");
         lblTotalPagar.setFont(EstiloUI.FUENTE_TOTAL_GIGANTE);
-        lblTotalPagar.setForeground(new Color(27, 94, 32));
+        lblTotalPagar.setForeground(EstiloUI.colorTextoExito());
         lblTotalPagar.setHorizontalAlignment(SwingConstants.RIGHT);
         lblTotalPagar.setVerticalAlignment(SwingConstants.CENTER);
         lblTotalPagar.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 2));
@@ -457,7 +463,7 @@ public class VentanaNuevaVenta extends JPanel {
             } else if (medio != null && medio.contains("MERCADO PAGO")) {
                 lblTotalPagar.setForeground(new Color(0, 119, 182));
             } else {
-                lblTotalPagar.setForeground(new Color(27, 94, 32));
+                lblTotalPagar.setForeground(EstiloUI.colorTextoExito());
             }
             panelTotales.revalidate();
             revalidate();
@@ -493,8 +499,6 @@ public class VentanaNuevaVenta extends JPanel {
         final Font fuenteNombre = new Font("SansSerif", Font.BOLD, 17);
         final Font fuenteSecundaria = new Font("SansSerif", Font.PLAIN, 15);
         final Font fuenteSubtotal = new Font("SansSerif", Font.BOLD, 17);
-        final Color filaPar = Color.WHITE;
-        final Color filaImpar = new Color(245, 249, 253);
 
         DefaultTableCellRenderer rendererCarrito = new DefaultTableCellRenderer() {
             @Override
@@ -505,31 +509,35 @@ public class VentanaNuevaVenta extends JPanel {
                 cell.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 10));
 
                 if (!isSelected) {
-                    cell.setBackground((row % 2 == 0) ? filaPar : filaImpar);
+                    cell.setBackground((row % 2 == 0)
+                            ? EstiloUI.colorTablaFondo()
+                            : EstiloUI.colorTablaFilaAlterna());
+                } else {
+                    cell.setBackground(EstiloUI.colorTablaSeleccionFondo());
                 }
 
                 String textoCompleto = value != null ? value.toString() : "";
                 if (column == 0) {
                     cell.setHorizontalAlignment(SwingConstants.CENTER);
                     cell.setFont(fuenteSecundaria);
-                    cell.setForeground(isSelected ? Color.BLACK : Color.DARK_GRAY);
+                    cell.setForeground(isSelected ? EstiloUI.colorTablaSeleccionTexto() : EstiloUI.colorTextoSecundario());
                 } else if (column == 1) {
                     cell.setHorizontalAlignment(SwingConstants.LEFT);
                     cell.setFont(fuenteNombre);
-                    cell.setForeground(new Color(15, 28, 46));
+                    cell.setForeground(isSelected ? EstiloUI.colorTablaSeleccionTexto() : EstiloUI.colorTextoPrincipal());
                     cell.setToolTipText(textoCompleto);
                 } else if (column == 2) {
                     cell.setHorizontalAlignment(SwingConstants.CENTER);
                     cell.setFont(new Font("SansSerif", Font.BOLD, 15));
-                    cell.setForeground(new Color(35, 55, 80));
+                    cell.setForeground(isSelected ? EstiloUI.colorTablaSeleccionTexto() : EstiloUI.colorTextoInfo());
                 } else if (column == 3) {
                     cell.setHorizontalAlignment(SwingConstants.RIGHT);
                     cell.setFont(fuenteSecundaria);
-                    cell.setForeground(new Color(65, 75, 85));
+                    cell.setForeground(isSelected ? EstiloUI.colorTablaSeleccionTexto() : EstiloUI.colorTextoSecundario());
                 } else {
                     cell.setHorizontalAlignment(SwingConstants.RIGHT);
                     cell.setFont(fuenteSubtotal);
-                    cell.setForeground(isSelected ? new Color(15, 75, 25) : new Color(27, 94, 32));
+                    cell.setForeground(isSelected ? EstiloUI.colorTablaSeleccionTexto() : EstiloUI.colorTextoExito());
                 }
                 return cell;
             }
@@ -595,6 +603,17 @@ public class VentanaNuevaVenta extends JPanel {
     public void alMostrarPanel() {
         recargarComboClientesDeudores();
         actualizarVistaVenta();
+        if (controlador.getConfiguracionNegocio().isRequerirCajaAbierta()
+                && controlador.obtenerTurnoCajaAbierto() == null) {
+            int r = JOptionPane.showConfirmDialog(this,
+                    "La caja se encuentra CERRADA y la configuración exige un turno abierto.\n"
+                    + "¿Desea abrir el turno de caja ahora?",
+                    "Caja Cerrada", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (r == JOptionPane.YES_OPTION && navegador != null) {
+                navegador.mostrarVista(VentanaMenuPrincipal.VISTA_CAJA);
+                return;
+            }
+        }
         enfocarCampoCodigoBarras();
     }
 
@@ -784,7 +803,7 @@ public class VentanaNuevaVenta extends JPanel {
             });
         }
 
-        final JTable tablaCatalogo = new JTable(modeloCatalogo);
+        final JTable tablaCatalogo = EstiloUI.crearTabla(modeloCatalogo);
         EstiloUI.configurarTabla(tablaCatalogo);
         tablaCatalogo.setRowHeight(34);
         tablaCatalogo.setFont(new Font("SansSerif", Font.BOLD, 15));
@@ -1004,11 +1023,65 @@ public class VentanaNuevaVenta extends JPanel {
             return;
         }
 
+        if (controlador.getConfiguracionNegocio().isRequerirCajaAbierta()
+                && controlador.obtenerTurnoCajaAbierto() == null) {
+            int r = JOptionPane.showConfirmDialog(this,
+                    "No hay un turno de caja abierto.\n¿Desea abrir la caja antes de cobrar?",
+                    "Apertura de Caja Requerida", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (r == JOptionPane.YES_OPTION && navegador != null) {
+                navegador.mostrarVista(VentanaMenuPrincipal.VISTA_CAJA);
+            }
+            return;
+        }
+
         actual.recalcularTotales();
+        Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
         String medioPago = (String) cmbMetodoPago.getSelectedItem();
         Integer idClienteSeleccionado = null;
+        List<PagoVenta> pagosMixtos = null;
+        BigDecimal montoRecibidoEfectivo = null;
 
-        if ("FIADO".equalsIgnoreCase(medioPago)) {
+        if ("EFECTIVO".equalsIgnoreCase(medioPago)) {
+            DialogoCobroEfectivo dlgEfectivo = new DialogoCobroEfectivo(ventanaPadre, actual.getMontoTotalDecimal());
+            dlgEfectivo.setVisible(true);
+            if (!dlgEfectivo.isConfirmado()) {
+                enfocarCampoCodigoBarras();
+                return;
+            }
+            montoRecibidoEfectivo = dlgEfectivo.getMontoRecibido();
+        } else if ("PAGO MIXTO".equalsIgnoreCase(medioPago)) {
+            DialogoPagoMixto dlgMixto = new DialogoPagoMixto(
+                    ventanaPadre, actual.getMontoTotalDecimal(), controlador.obtenerClientesConDeuda());
+            dlgMixto.setVisible(true);
+            if (!dlgMixto.isConfirmado()) {
+                enfocarCampoCodigoBarras();
+                return;
+            }
+            pagosMixtos = dlgMixto.getTramos();
+            idClienteSeleccionado = dlgMixto.getIdClienteFiadoSeleccionado();
+            montoRecibidoEfectivo = dlgMixto.getMontoRecibidoEfectivo();
+
+            BigDecimal montoQrTramo = dlgMixto.getTotalMercadoPagoQr();
+            if (montoQrTramo.compareTo(BigDecimal.ZERO) > 0) {
+                String refExterna = controlador.generarReferenciaExternaMP();
+                DialogoCobroQR dialogoQR = new DialogoCobroQR(
+                        ventanaPadre, controlador, refExterna, montoQrTramo.doubleValue());
+                dialogoQR.setVisible(true);
+                if (!dialogoQR.isCobroAprobado()) {
+                    lblEstadoEscaneo.setForeground(EstiloUI.COLOR_BOTON_ADVERTENCIA);
+                    lblEstadoEscaneo.setText("Cobro QR parcial cancelado. El carrito sigue intacto.");
+                    enfocarCampoCodigoBarras();
+                    return;
+                }
+                actual.setReferenciaExternaMP(refExterna);
+                for (PagoVenta pv : pagosMixtos) {
+                    if (pv.getMetodoPago().toUpperCase().contains("MERCADO PAGO")) {
+                        pv.setReferenciaMp(refExterna);
+                    }
+                }
+            }
+            medioPago = "MIXTO";
+        } else if ("FIADO".equalsIgnoreCase(medioPago)) {
             ClienteDeudor cli = (ClienteDeudor) cmbClienteDeudor.getSelectedItem();
             if (cli == null) {
                 int rta = JOptionPane.showConfirmDialog(this,
@@ -1028,7 +1101,6 @@ public class VentanaNuevaVenta extends JPanel {
             idClienteSeleccionado = Integer.valueOf(cli.getIdCliente());
         } else if (medioPago != null && medioPago.contains("MERCADO PAGO")) {
             String refExterna = controlador.generarReferenciaExternaMP();
-            Window ventanaPadre = SwingUtilities.getWindowAncestor(this);
 
             DialogoCobroQR dialogoQR = new DialogoCobroQR(
                     ventanaPadre, controlador, refExterna, actual.getMontoTotal());
@@ -1058,15 +1130,20 @@ public class VentanaNuevaVenta extends JPanel {
             medioPago = "MERCADO PAGO QR";
         }
 
-        Venta cerrada = controlador.confirmarYFinalizarVenta(medioPago, idClienteSeleccionado);
+        Venta cerrada = controlador.confirmarYFinalizarVenta(
+                medioPago, idClienteSeleccionado, pagosMixtos, montoRecibidoEfectivo);
         if (cerrada != null) {
             mostrarComprobanteTicket(cerrada);
-            if ("FIADO".equalsIgnoreCase(medioPago)) {
+            if ("FIADO".equalsIgnoreCase(medioPago) || "MIXTO".equalsIgnoreCase(medioPago)) {
                 cmbMetodoPago.setSelectedItem("EFECTIVO");
             }
             lblEstadoEscaneo.setForeground(new Color(46, 125, 50));
+            String infoVuelto = cerrada.getVueltoDecimal().compareTo(BigDecimal.ZERO) > 0
+                    ? String.format(" | Vuelto: $ %.2f", Double.valueOf(cerrada.getVuelto()))
+                    : "";
             lblEstadoEscaneo.setText("Último Ticket N° " + cerrada.getIdVenta() + " (" + cerrada.getMetodoPago()
-                    + ") registrado por $" + String.format("%.2f", Double.valueOf(cerrada.getMontoTotal())) + ".");
+                    + ") registrado por $" + String.format("%.2f", Double.valueOf(cerrada.getMontoTotal()))
+                    + infoVuelto + ".");
             recargarComboClientesDeudores();
             actualizarVistaVenta();
         } else {
@@ -1077,67 +1154,31 @@ public class VentanaNuevaVenta extends JPanel {
         enfocarCampoCodigoBarras();
     }
 
-    private String truncarInteligente(String texto, int anchoMax) {
-        if (texto == null) {
-            return "";
-        }
-        String limpio = texto.trim();
-        if (limpio.length() <= anchoMax) {
-            return limpio;
-        }
-        return limpio.substring(0, Math.max(1, anchoMax - 3)) + "...";
-    }
-
     private void mostrarComprobanteTicket(Venta cerrada) {
-        StringBuilder ticket = new StringBuilder();
-        String fechaFmt = cerrada.getFechaHora() != null
-                ? cerrada.getFechaHora().toLocalDateTime().format(FMT_FECHA_HORA)
-                : "";
-        ticket.append("====================================================================\n");
-        ticket.append("            COMPROBANTE INTERNO DE VENTA — TICKET N° ").append(cerrada.getIdVenta()).append("\n");
-        ticket.append("====================================================================\n");
-        ticket.append("Fecha y Hora   : ").append(fechaFmt).append("\n");
-        ticket.append("Medio de Pago  : ").append(cerrada.getMetodoPago()).append("\n");
-        ticket.append("Estado de Pago : ").append(cerrada.getEstadoPago()).append("\n");
-        if (cerrada.getReferenciaExternaMP() != null && !cerrada.getReferenciaExternaMP().isEmpty()) {
-            ticket.append("Ref. MercadoPago: ").append(cerrada.getReferenciaExternaMP()).append("\n");
-        }
-        if (cerrada.getIdCliente() != null) {
-            ticket.append("Cliente (Fiado): ").append(cerrada.getNombreCliente()).append("\n");
-        }
-        ticket.append("--------------------------------------------------------------------\n");
-        ticket.append(String.format("%-40s %12s %12s\n", "PRODUCTO", "CANT/PESO", "SUBTOTAL"));
-        ticket.append("--------------------------------------------------------------------\n");
-
-        List<DetalleVenta> itemsVendidos = cerrada.getDetalles();
-        for (int i = 0; i < itemsVendidos.size(); i++) {
-            DetalleVenta d = itemsVendidos.get(i);
-            String nomLegible = truncarInteligente(d.getNombreProducto(), 40);
-            String cantTexto = d.esItemPorPeso()
-                    ? String.format("%.3fKg(%dg)", Double.valueOf(d.getKilosVendidos()), Integer.valueOf(d.getGramosVendidos()))
-                    : (d.getCantidad() + " u.");
-            ticket.append(String.format("%-40s %12s $%11.2f\n",
-                    nomLegible, cantTexto, Double.valueOf(d.getSubtotal())));
-            if (d.tieneDescuentoAplicado()) {
-                ticket.append(String.format("   -> Descuento %.0f%% (%s): -$%.2f aplicado\n",
-                        Double.valueOf(d.getPorcentajeDescuento()),
-                        d.getCategoria(),
-                        Double.valueOf(d.getMontoDescuento())));
-            }
-        }
-        ticket.append("--------------------------------------------------------------------\n");
-        ticket.append(String.format("MONTO TOTAL DEL TICKET : $ %.2f\n", Double.valueOf(cerrada.getMontoTotal())));
-        if ("PENDIENTE_PAGO".equals(cerrada.getEstadoPago())) {
-            ticket.append(String.format("SALDO EN CUENTA FIADO  : $ %.2f\n", Double.valueOf(cerrada.getSaldoPendiente())));
-        }
-        ticket.append("====================================================================\n");
-
-        JTextArea areaTicket = new JTextArea(ticket.toString(), 15, 66);
+        String textoTicket = controlador.formatearTicketVenta(cerrada);
+        JTextArea areaTicket = EstiloUI.crearAreaTextoPunteado(textoTicket, 20, 50);
         areaTicket.setEditable(false);
         areaTicket.setFont(new Font("Monospaced", Font.BOLD, 13));
-        JOptionPane.showMessageDialog(this, new JScrollPane(areaTicket),
-                "Ticket N° " + cerrada.getIdVenta() + " Registrado (" + cerrada.getMetodoPago() + ")",
-                JOptionPane.INFORMATION_MESSAGE);
+
+        Object[] opciones = new Object[] { "Imprimir Ticket / PDF", "Cerrar" };
+        int rta = JOptionPane.showOptionDialog(
+                this,
+                new JScrollPane(areaTicket),
+                "Ticket N° " + cerrada.getIdVenta() + " (" + cerrada.getMetodoPago() + ")",
+                JOptionPane.DEFAULT_OPTION,
+                JOptionPane.INFORMATION_MESSAGE,
+                null,
+                opciones,
+                opciones[1]);
+        if (rta == 0) {
+            try {
+                controlador.imprimirComprobante(textoTicket, "Ticket #" + cerrada.getIdVenta());
+            } catch (PrinterException exPrint) {
+                JOptionPane.showMessageDialog(this,
+                        "No se pudo imprimir el ticket: " + exPrint.getMessage(),
+                        "Error de Impresión", JOptionPane.ERROR_MESSAGE);
+            }
+        }
     }
 
     /**
@@ -1201,7 +1242,7 @@ public class VentanaNuevaVenta extends JPanel {
 
         final JLabel lblResumenDia = new JLabel("Tickets: 0  |  Total: $ 0.00", SwingConstants.RIGHT);
         lblResumenDia.setFont(new Font("SansSerif", Font.BOLD, 16));
-        lblResumenDia.setForeground(new Color(27, 94, 32));
+        lblResumenDia.setForeground(EstiloUI.colorTextoExito());
 
         filaFechaYResumen.add(panelNavegacionFecha, BorderLayout.WEST);
         filaFechaYResumen.add(lblResumenDia, BorderLayout.EAST);
@@ -1211,7 +1252,7 @@ public class VentanaNuevaVenta extends JPanel {
         JLabel lblMedioFiltro = new JLabel("Filtrar por Medio de Pago:");
         lblMedioFiltro.setFont(EstiloUI.FUENTE_ETIQUETA);
         final JComboBox<String> cmbFiltroMedio = new JComboBox<>(new String[] {
-            "TODOS", "EFECTIVO", "MERCADO PAGO QR", "TARJETA DE DÉBITO/CREDITO", "TRANSFERENCIA", "FIADO"
+            "TODOS", "EFECTIVO", "MERCADO PAGO QR", "TARJETA DE DÉBITO/CREDITO", "TRANSFERENCIA", "MIXTO", "FIADO"
         });
         cmbFiltroMedio.setFont(new Font("SansSerif", Font.BOLD, 14));
         filaFiltroMedio.add(lblMedioFiltro);
@@ -1231,7 +1272,7 @@ public class VentanaNuevaVenta extends JPanel {
                 return false;
             }
         };
-        final JTable tablaTicketsDia = new JTable(modeloTicketsDia);
+        final JTable tablaTicketsDia = EstiloUI.crearTabla(modeloTicketsDia);
         EstiloUI.configurarTabla(tablaTicketsDia);
         tablaTicketsDia.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         tablaTicketsDia.getColumnModel().getColumn(0).setPreferredWidth(80);
@@ -1257,7 +1298,7 @@ public class VentanaNuevaVenta extends JPanel {
                 return false;
             }
         };
-        final JTable tablaDetallesTicket = new JTable(modeloDetallesTicket);
+        final JTable tablaDetallesTicket = EstiloUI.crearTabla(modeloDetallesTicket);
         EstiloUI.configurarTabla(tablaDetallesTicket);
         tablaDetallesTicket.setFont(new Font("SansSerif", Font.BOLD, 14));
         tablaDetallesTicket.getColumnModel().getColumn(0).setPreferredWidth(45);
@@ -1276,11 +1317,25 @@ public class VentanaNuevaVenta extends JPanel {
         split.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 12));
         dialogo.add(split, BorderLayout.CENTER);
 
-        JPanel panelPie = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 6));
+        JPanel panelPie = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 6));
         panelPie.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
+
+        JButton btnReimprimir = new JButton("Reimprimir Ticket / PDF");
+        btnReimprimir.setFont(EstiloUI.FUENTE_ETIQUETA);
+        btnReimprimir.setBackground(EstiloUI.COLOR_BOTON_PRIMARIO);
+        btnReimprimir.setForeground(Color.WHITE);
+
+        JButton btnAnularTicket = new JButton("Anular Ticket (Devuelve Stock)");
+        btnAnularTicket.setFont(EstiloUI.FUENTE_ETIQUETA);
+        btnAnularTicket.setBackground(EstiloUI.COLOR_BOTON_PELIGRO);
+        btnAnularTicket.setForeground(Color.WHITE);
+
         JButton btnCerrar = new JButton("Cerrar [ESC]");
         btnCerrar.setFont(EstiloUI.FUENTE_ETIQUETA);
         btnCerrar.addActionListener(e -> dialogo.dispose());
+
+        panelPie.add(btnReimprimir);
+        panelPie.add(btnAnularTicket);
         panelPie.add(btnCerrar);
         dialogo.add(panelPie, BorderLayout.SOUTH);
 
@@ -1327,6 +1382,7 @@ public class VentanaNuevaVenta extends JPanel {
             modeloDetallesTicket.setRowCount(0);
 
             BigDecimal sumaDia = MonedaUtil.CERO_MONEDA;
+            int validosDia = 0;
             for (int i = 0; i < todasDelDia.size(); i++) {
                 Venta v = todasDelDia.get(i);
                 if (!"TODOS".equalsIgnoreCase(filtroMedio)
@@ -1334,13 +1390,18 @@ public class VentanaNuevaVenta extends JPanel {
                     continue;
                 }
                 ticketsFiltradosEnTabla.add(v);
-                sumaDia = sumaDia.add(v.getMontoTotalDecimal());
+                if (!v.estaAnulada()) {
+                    sumaDia = sumaDia.add(v.getMontoTotalDecimal());
+                    validosDia++;
+                }
 
                 String horaTxt = v.getFechaHora() != null
                         ? v.getFechaHora().toLocalDateTime().format(FMT_SOLO_HORA)
                         : "";
-                String estadoCliente = v.getEstadoPago();
-                if (v.getNombreCliente() != null && !v.getNombreCliente().isEmpty()) {
+                String estadoCliente = v.estaAnulada()
+                        ? ("ANULADA (" + v.getMotivoAnulacion() + ")")
+                        : v.getEstadoPago();
+                if (!v.estaAnulada() && v.getNombreCliente() != null && !v.getNombreCliente().isEmpty()) {
                     estadoCliente = v.getNombreCliente() + " (" + v.getEstadoPago() + ")";
                 }
                 modeloTicketsDia.addRow(new Object[] {
@@ -1355,8 +1416,9 @@ public class VentanaNuevaVenta extends JPanel {
             }
 
             lblResumenDia.setText(String.format(
-                    "Fecha %s: %d ticket(s)  |  Total: $ %.2f",
+                    "Fecha %s: %d válido(s) de %d  |  Total: $ %.2f",
                     fechaElegida.format(FMT_SOLO_FECHA),
+                    Integer.valueOf(validosDia),
                     Integer.valueOf(ticketsFiltradosEnTabla.size()),
                     Double.valueOf(sumaDia.doubleValue())));
 
@@ -1388,6 +1450,73 @@ public class VentanaNuevaVenta extends JPanel {
         });
 
         btnHoy.addActionListener(e -> dateModel.setValue(new Date()));
+
+        btnReimprimir.addActionListener(e -> {
+            int fila = tablaTicketsDia.getSelectedRow();
+            if (fila < 0 || fila >= ticketsFiltradosEnTabla.size()) {
+                JOptionPane.showMessageDialog(dialogo, "Seleccione primero un ticket.");
+                return;
+            }
+            mostrarComprobanteTicket(ticketsFiltradosEnTabla.get(fila));
+        });
+
+        btnAnularTicket.addActionListener(e -> {
+            int fila = tablaTicketsDia.getSelectedRow();
+            if (fila < 0 || fila >= ticketsFiltradosEnTabla.size()) {
+                JOptionPane.showMessageDialog(dialogo, "Seleccione primero el ticket que desea anular.");
+                return;
+            }
+            Venta vSel = ticketsFiltradosEnTabla.get(fila);
+            if (vSel.estaAnulada()) {
+                JOptionPane.showMessageDialog(dialogo, "El ticket #" + vSel.getIdVenta() + " ya se encuentra ANULADO.");
+                return;
+            }
+
+            String autorizador = controlador.getUsuarioActual() != null
+                    ? controlador.getUsuarioActual().getUsername()
+                    : "";
+            if (!controlador.esAdminActual()) {
+                JTextField txtAdmin = new JTextField(14);
+                JPasswordField pfAdmin = new JPasswordField(14);
+                JPanel pAuth = new JPanel(new GridLayout(0, 1, 4, 4));
+                pAuth.add(new JLabel("Se requiere autorización de un Administrador para anular tickets:"));
+                pAuth.add(new JLabel("Usuario ADMIN:"));
+                pAuth.add(txtAdmin);
+                pAuth.add(new JLabel("Contraseña:"));
+                pAuth.add(pfAdmin);
+                int okAuth = JOptionPane.showConfirmDialog(dialogo, pAuth, "Autorización ADMIN", JOptionPane.OK_CANCEL_OPTION);
+                if (okAuth != JOptionPane.OK_OPTION) {
+                    return;
+                }
+                char[] passArr = pfAdmin.getPassword();
+                try {
+                    Usuario adminOk = controlador.verificarCredencialesAdmin(txtAdmin.getText().trim(), passArr);
+                    if (adminOk == null) {
+                        JOptionPane.showMessageDialog(dialogo, "Credenciales de Administrador inválidas.",
+                                "Acceso Denegado", JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    autorizador = adminOk.getUsername();
+                } finally {
+                    Arrays.fill(passArr, '\0');
+                }
+            }
+
+            String motivo = JOptionPane.showInputDialog(dialogo,
+                    "Ingrese el motivo de anulación del Ticket #" + vSel.getIdVenta()
+                            + " ($ " + String.format("%.2f", Double.valueOf(vSel.getMontoTotal())) + ")\n"
+                            + "(Se reintegrará automáticamente el stock de sus productos):",
+                    "Anular Ticket #" + vSel.getIdVenta(),
+                    JOptionPane.WARNING_MESSAGE);
+            if (motivo == null) {
+                return;
+            }
+            String rta = controlador.anularTicketVenta(vSel.getIdVenta(), motivo, autorizador);
+            JOptionPane.showMessageDialog(dialogo, rta);
+            if (rta.startsWith("OK:")) {
+                consultarTicketsFecha.run();
+            }
+        });
 
         dialogo.getRootPane().registerKeyboardAction(
                 e -> dialogo.dispose(),

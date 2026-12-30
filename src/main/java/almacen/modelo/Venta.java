@@ -12,6 +12,10 @@ import java.util.List;
  */
 public class Venta {
 
+    public static final String ESTADO_PAGADA = "PAGADA";
+    public static final String ESTADO_PENDIENTE_PAGO = "PENDIENTE_PAGO";
+    public static final String ESTADO_ANULADA = "ANULADA";
+
     private int idVenta;
     private Timestamp fechaHora;
     private BigDecimal montoTotal;
@@ -22,7 +26,16 @@ public class Venta {
     private String nombreCliente;
     private BigDecimal saldoPendiente;
     private String referenciaExternaMP;
+    private BigDecimal montoRecibido;
+    private BigDecimal vuelto;
+    private Integer idUsuario;
+    private String usuarioNombre;
+    private Integer idTurno;
+    private String motivoAnulacion;
+    private Timestamp fechaAnulacion;
+    private String usuarioAnulacion;
     private List<DetalleVenta> detalles;
+    private List<PagoVenta> pagos;
 
     public Venta() {
         this.idVenta = 0;
@@ -30,12 +43,21 @@ public class Venta {
         this.montoTotal = MonedaUtil.CERO_MONEDA;
         this.cantidadItems = 0;
         this.metodoPago = "EFECTIVO";
-        this.estadoPago = "PAGADA";
+        this.estadoPago = ESTADO_PAGADA;
         this.idCliente = null;
         this.nombreCliente = "";
         this.saldoPendiente = MonedaUtil.CERO_MONEDA;
         this.referenciaExternaMP = "";
+        this.montoRecibido = MonedaUtil.CERO_MONEDA;
+        this.vuelto = MonedaUtil.CERO_MONEDA;
+        this.idUsuario = null;
+        this.usuarioNombre = "";
+        this.idTurno = null;
+        this.motivoAnulacion = "";
+        this.fechaAnulacion = null;
+        this.usuarioAnulacion = "";
         this.detalles = new ArrayList<>();
+        this.pagos = new ArrayList<>();
     }
 
     /**
@@ -151,6 +173,90 @@ public class Venta {
 
     public void setReferenciaExternaMP(String referenciaExternaMP) {
         this.referenciaExternaMP = referenciaExternaMP != null ? referenciaExternaMP : "";
+    }
+
+    public boolean estaAnulada() {
+        return ESTADO_ANULADA.equalsIgnoreCase(this.estadoPago);
+    }
+
+    public BigDecimal getMontoRecibidoDecimal() {
+        return montoRecibido;
+    }
+
+    public double getMontoRecibido() {
+        return montoRecibido.doubleValue();
+    }
+
+    public void setMontoRecibidoDecimal(BigDecimal montoRecibido) {
+        this.montoRecibido = MonedaUtil.maximoCeroMoneda(montoRecibido);
+    }
+
+    public BigDecimal getVueltoDecimal() {
+        return vuelto;
+    }
+
+    public double getVuelto() {
+        return vuelto.doubleValue();
+    }
+
+    public void setVueltoDecimal(BigDecimal vuelto) {
+        this.vuelto = MonedaUtil.maximoCeroMoneda(vuelto);
+    }
+
+    public Integer getIdUsuario() {
+        return idUsuario;
+    }
+
+    public void setIdUsuario(Integer idUsuario) {
+        this.idUsuario = idUsuario;
+    }
+
+    public String getUsuarioNombre() {
+        return usuarioNombre;
+    }
+
+    public void setUsuarioNombre(String usuarioNombre) {
+        this.usuarioNombre = usuarioNombre != null ? usuarioNombre.trim() : "";
+    }
+
+    public Integer getIdTurno() {
+        return idTurno;
+    }
+
+    public void setIdTurno(Integer idTurno) {
+        this.idTurno = idTurno;
+    }
+
+    public String getMotivoAnulacion() {
+        return motivoAnulacion;
+    }
+
+    public void setMotivoAnulacion(String motivoAnulacion) {
+        this.motivoAnulacion = motivoAnulacion != null ? motivoAnulacion.trim() : "";
+    }
+
+    public Timestamp getFechaAnulacion() {
+        return fechaAnulacion;
+    }
+
+    public void setFechaAnulacion(Timestamp fechaAnulacion) {
+        this.fechaAnulacion = fechaAnulacion;
+    }
+
+    public String getUsuarioAnulacion() {
+        return usuarioAnulacion;
+    }
+
+    public void setUsuarioAnulacion(String usuarioAnulacion) {
+        this.usuarioAnulacion = usuarioAnulacion != null ? usuarioAnulacion.trim() : "";
+    }
+
+    public List<PagoVenta> getPagos() {
+        return pagos;
+    }
+
+    public void setPagos(List<PagoVenta> pagos) {
+        this.pagos = pagos != null ? pagos : new ArrayList<>();
     }
 
     public List<DetalleVenta> getDetalles() {

@@ -18,8 +18,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * DAO encargado de todas las operaciones SQL sobre la tabla PRODUCTO y el registro
- * transaccional de auditoría en MOVIMIENTO_STOCK, con precisión {@link BigDecimal}
+ * DAO encargado de todas las operaciones SQL sobre la tabla PRODUCTO y el
+ * registro
+ * transaccional de auditoría en MOVIMIENTO_STOCK, con precisión
+ * {@link BigDecimal}
  * y persistencia explícita de {@code es_pesable}.
  */
 public class ProductoDAO {
@@ -41,7 +43,7 @@ public class ProductoDAO {
 
     public Producto buscarPorCodigoBarrasEnConexion(Connection conn, String codigoBarras) throws SQLException {
         String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
-                   + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE codigo_barras = ?";
+                + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE codigo_barras = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, codigoBarras.trim());
             try (ResultSet rs = ps.executeQuery()) {
@@ -56,11 +58,11 @@ public class ProductoDAO {
     public List<Producto> listarTodos() {
         List<Producto> lista = new ArrayList<>();
         String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
-                   + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE activo = TRUE ORDER BY nombre ASC";
+                + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE activo = TRUE ORDER BY nombre ASC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql);
-                 ResultSet rs = ps.executeQuery()) {
+                    ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     lista.add(mapearProducto(rs));
                 }
@@ -72,8 +74,10 @@ public class ProductoDAO {
     }
 
     /**
-     * Busca si existe otro producto activo con el mismo nombre exacto (ignorando mayúsculas y espacios)
-     * bajo un código de barras diferente, para prevenir u ordenar duplicados con precios distintos.
+     * Busca si existe otro producto activo con el mismo nombre exacto (ignorando
+     * mayúsculas y espacios)
+     * bajo un código de barras diferente, para prevenir u ordenar duplicados con
+     * precios distintos.
      */
     public Producto buscarActivoPorNombreExacto(String nombre, String excluirCodigoBarras) {
         if (nombre == null || nombre.trim().isEmpty()) {
@@ -81,9 +85,9 @@ public class ProductoDAO {
         }
         String excluir = excluirCodigoBarras != null ? excluirCodigoBarras.trim() : "";
         String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
-                   + "stock_minimo, es_pesable, activo FROM PRODUCTO "
-                   + "WHERE activo = TRUE AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND codigo_barras <> ? "
-                   + "LIMIT 1";
+                + "stock_minimo, es_pesable, activo FROM PRODUCTO "
+                + "WHERE activo = TRUE AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND codigo_barras <> ? "
+                + "LIMIT 1";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -113,7 +117,7 @@ public class ProductoDAO {
 
     public boolean insertarProductoEnConexion(Connection conn, Producto producto) throws SQLException {
         String sql = "INSERT INTO PRODUCTO (codigo_barras, nombre, categoria, precio_unitario, "
-                   + "stock_actual, stock_minimo, es_pesable, activo) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)";
+                + "stock_actual, stock_minimo, es_pesable, activo) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, producto.getCodigoBarras().trim());
             ps.setString(2, producto.getNombre().trim());
@@ -138,7 +142,7 @@ public class ProductoDAO {
 
     public boolean actualizarProductoEnConexion(Connection conn, Producto producto) throws SQLException {
         String sql = "UPDATE PRODUCTO SET nombre = ?, categoria = ?, precio_unitario = ?, "
-                   + "stock_actual = ?, stock_minimo = ?, es_pesable = ? WHERE codigo_barras = ?";
+                + "stock_actual = ?, stock_minimo = ?, es_pesable = ?, activo = ? WHERE codigo_barras = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, producto.getNombre().trim());
             ps.setString(2, producto.getCategoria().trim());
@@ -146,13 +150,69 @@ public class ProductoDAO {
             ps.setDouble(4, producto.getStockActualDecimal().doubleValue());
             ps.setDouble(5, producto.getStockMinimoDecimal().doubleValue());
             ps.setBoolean(6, producto.esProductoPesable());
-            ps.setString(7, producto.getCodigoBarras().trim());
+            ps.setBoolean(7, producto.isActivo());
+            ps.setString(8, producto.getCodigoBarras().trim());
             return ps.executeUpdate() > 0;
         }
     }
 
     /**
-     * Actualiza masivamente de forma transaccional el precio unitario de todos los productos activos
+     * Realiza la baja lógica transaccional (ACID) de un producto activo:
+     * marca {@code activo = FALSE} preservando intactas las ventas históricas y
+     * claves foráneas,
+     * y registra una traza auditable en {@code MOVIMIENTO_STOCK} con origen
+     * {@code BAJA_PRODUCTO}.
+     */
+    public boolean darDeBajaProductoTransaccional(String codigoBarras, String motivo, String usuario) {
+        if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
+            return false;
+        }
+        String codigoLimpio = codigoBarras.trim();
+        String obs = "Baja por " + ((usuario != null && !usuario.trim().isEmpty()) ? usuario.trim() : "sistema")
+                + ": " + (motivo != null ? motivo.trim() : "");
+        if (obs.length() > 195) {
+            obs = obs.substring(0, 195);
+        }
+
+        Connection conn = null;
+        try {
+            conn = ConexionBD.obtenerConexion();
+            conn.setAutoCommit(false);
+
+            String sqlBaja = "UPDATE PRODUCTO SET activo = FALSE WHERE codigo_barras = ? AND activo = TRUE";
+            int filas;
+            try (PreparedStatement psBaja = conn.prepareStatement(sqlBaja)) {
+                psBaja.setString(1, codigoLimpio);
+                filas = psBaja.executeUpdate();
+            }
+            if (filas <= 0) {
+                conn.rollback();
+                conn.setAutoCommit(true);
+                return false;
+            }
+
+            String sqlAudit = "INSERT INTO MOVIMIENTO_STOCK (codigo_barras, fecha_hora, cantidad_agregada, origen, observacion) "
+                    + "VALUES (?, ?, 0.0000, 'BAJA_PRODUCTO', ?)";
+            try (PreparedStatement psAudit = conn.prepareStatement(sqlAudit)) {
+                psAudit.setString(1, codigoLimpio);
+                psAudit.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
+                psAudit.setString(3, obs);
+                psAudit.executeUpdate();
+            }
+
+            conn.commit();
+            conn.setAutoCommit(true);
+            return true;
+        } catch (SQLException e) {
+            LOGGER.error("Error transaccional al dar de baja producto '{}'", codigoLimpio, e);
+            revertirSilencioso(conn);
+            return false;
+        }
+    }
+
+    /**
+     * Actualiza masivamente de forma transaccional el precio unitario de todos los
+     * productos activos
      * de una categoría usando aritmética decimal exacta ({@link BigDecimal}).
      */
     public int actualizarPreciosPorCategoria(String categoria, double porcentaje, boolean aumentar) {
@@ -166,7 +226,7 @@ public class ProductoDAO {
         }
 
         String sqlSelect = "SELECT codigo_barras, precio_unitario FROM PRODUCTO "
-                         + "WHERE activo = TRUE AND LOWER(TRIM(categoria)) = LOWER(TRIM(?))";
+                + "WHERE activo = TRUE AND LOWER(TRIM(categoria)) = LOWER(TRIM(?))";
         String sqlUpdate = "UPDATE PRODUCTO SET precio_unitario = ? WHERE codigo_barras = ?";
 
         Connection conn = null;
@@ -215,9 +275,12 @@ public class ProductoDAO {
     }
 
     /**
-     * Aplica de forma transaccional (ACID) un ajuste por monto fijo (+$, -$ o precio fijo =$)
-     * sobre un conjunto seleccionado de productos similares (ej. todas las variedades de una misma línea).
-     * Si algún precio resultante fuera menor o igual a $0.00, revierte todo el lote devolviendo -1.
+     * Aplica de forma transaccional (ACID) un ajuste por monto fijo (+$, -$ o
+     * precio fijo =$)
+     * sobre un conjunto seleccionado de productos similares (ej. todas las
+     * variedades de una misma línea).
+     * Si algún precio resultante fuera menor o igual a $0.00, revierte todo el lote
+     * devolviendo -1.
      */
     public int actualizarPreciosMontoFijoEnLote(List<String> codigosBarras, double monto, ModoAjustePrecio modo) {
         if (codigosBarras == null || codigosBarras.isEmpty() || modo == null
@@ -294,14 +357,16 @@ public class ProductoDAO {
     }
 
     /**
-     * Suma stock y registra el movimiento de auditoría dentro de una única transacción SQL atómica.
+     * Suma stock y registra el movimiento de auditoría dentro de una única
+     * transacción SQL atómica.
      */
     public boolean sumarStock(String codigoBarras, double cantidadASumar, String origen, String observacion) {
         Connection conn = null;
         try {
             conn = ConexionBD.obtenerConexion();
             conn.setAutoCommit(false);
-            boolean ok = sumarStockEnConexion(conn, codigoBarras, MonedaUtil.redondearPeso(cantidadASumar), origen, observacion);
+            boolean ok = sumarStockEnConexion(conn, codigoBarras, MonedaUtil.redondearPeso(cantidadASumar), origen,
+                    observacion);
             if (ok) {
                 conn.commit();
                 conn.setAutoCommit(true);
@@ -318,14 +383,14 @@ public class ProductoDAO {
     }
 
     public boolean sumarStockEnConexion(Connection conn, String codigoBarras, BigDecimal cantidadASumar,
-                                        String origen, String observacion) throws SQLException {
+            String origen, String observacion) throws SQLException {
         BigDecimal cantExacta = MonedaUtil.redondearPeso(cantidadASumar);
         if (cantExacta.compareTo(BigDecimal.ZERO) <= 0) {
             return false;
         }
         String sqlUpdate = "UPDATE PRODUCTO SET stock_actual = ROUND(stock_actual + ?, 4) WHERE codigo_barras = ?";
         String sqlMov = "INSERT INTO MOVIMIENTO_STOCK (codigo_barras, fecha_hora, cantidad_agregada, origen, observacion) "
-                      + "VALUES (?, ?, ?, ?, ?)";
+                + "VALUES (?, ?, ?, ?, ?)";
 
         int filas;
         try (PreparedStatement psUpd = conn.prepareStatement(sqlUpdate)) {
@@ -350,10 +415,10 @@ public class ProductoDAO {
     }
 
     public boolean descontarStockTransaccional(Connection connTransaccional, String codigoBarras,
-                                               BigDecimal cantidadADescontar) throws SQLException {
+            BigDecimal cantidadADescontar) throws SQLException {
         BigDecimal cantidadExacta = MonedaUtil.redondearPeso(cantidadADescontar);
         String sql = "UPDATE PRODUCTO SET stock_actual = ROUND(stock_actual - ?, 4) "
-                   + "WHERE codigo_barras = ? AND (stock_actual + 0.0001) >= ?";
+                + "WHERE codigo_barras = ? AND (stock_actual + 0.0001) >= ?";
         try (PreparedStatement ps = connTransaccional.prepareStatement(sql)) {
             ps.setDouble(1, cantidadExacta.doubleValue());
             ps.setString(2, codigoBarras.trim());
@@ -363,8 +428,9 @@ public class ProductoDAO {
     }
 
     public boolean descontarStockTransaccional(Connection connTransaccional, String codigoBarras,
-                                               double cantidadADescontar) throws SQLException {
-        return descontarStockTransaccional(connTransaccional, codigoBarras, MonedaUtil.redondearPeso(cantidadADescontar));
+            double cantidadADescontar) throws SQLException {
+        return descontarStockTransaccional(connTransaccional, codigoBarras,
+                MonedaUtil.redondearPeso(cantidadADescontar));
     }
 
     private Producto mapearProducto(ResultSet rs) throws SQLException {
