@@ -30,16 +30,24 @@ import javax.swing.event.DocumentListener;
 public class DialogoCobroEfectivo extends JDialog {
 
     private final BigDecimal totalACobrar;
+    private final BigDecimal efectivoDisponibleEnCaja;
     private JTextField txtPagaCon;
     private JLabel lblVuelto;
+    private JLabel lblAvisoCaja;
     private boolean confirmado = false;
     private BigDecimal montoRecibido = MonedaUtil.CERO_MONEDA;
 
     public DialogoCobroEfectivo(Window padre, BigDecimal totalACobrar) {
+        this(padre, totalACobrar, null);
+    }
+
+    public DialogoCobroEfectivo(Window padre, BigDecimal totalACobrar, BigDecimal efectivoDisponibleEnCaja) {
         super(padre, "Cobro en Efectivo — Cálculo de Vuelto", ModalityType.APPLICATION_MODAL);
         this.totalACobrar = MonedaUtil.maximoCeroMoneda(totalACobrar);
+        this.efectivoDisponibleEnCaja = efectivoDisponibleEnCaja;
         inicializarUI();
-        EstiloUI.ajustarDialogoAPantalla(this, padre, 500, 360, 440, 320);
+        actualizarVueltoEnVivo();
+        EstiloUI.ajustarDialogoAPantalla(this, padre, 520, 415, 460, 365);
     }
 
     private void inicializarUI() {
@@ -90,11 +98,27 @@ public class DialogoCobroEfectivo extends JDialog {
         panelBilletes.add(crearBotonRapido("$ 20.000", new BigDecimal("20000.00")));
         panelCentro.add(panelBilletes, BorderLayout.CENTER);
 
+        JPanel panelResultado = new JPanel(new BorderLayout(0, 6));
+        panelResultado.setOpaque(false);
+
         lblVuelto = new JLabel("VUELTO: $ 0.00", SwingConstants.CENTER);
         lblVuelto.setFont(new Font("SansSerif", Font.BOLD, 24));
         lblVuelto.setForeground(EstiloUI.colorTextoExito());
-        lblVuelto.setBorder(BorderFactory.createEmptyBorder(8, 0, 4, 0));
-        panelCentro.add(lblVuelto, BorderLayout.SOUTH);
+        lblVuelto.setBorder(BorderFactory.createEmptyBorder(8, 0, 2, 0));
+
+        lblAvisoCaja = new JLabel("", SwingConstants.CENTER);
+        lblAvisoCaja.setFont(new Font("SansSerif", Font.BOLD, 12));
+        lblAvisoCaja.setOpaque(true);
+        lblAvisoCaja.setBackground(EstiloUI.colorSuperficieAdvertencia());
+        lblAvisoCaja.setForeground(EstiloUI.colorTextoAdvertencia());
+        lblAvisoCaja.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(EstiloUI.COLOR_BOTON_ADVERTENCIA, 1),
+                BorderFactory.createEmptyBorder(5, 8, 5, 8)));
+        lblAvisoCaja.setVisible(false);
+
+        panelResultado.add(lblVuelto, BorderLayout.NORTH);
+        panelResultado.add(lblAvisoCaja, BorderLayout.CENTER);
+        panelCentro.add(panelResultado, BorderLayout.SOUTH);
 
         add(panelCentro, BorderLayout.CENTER);
 
@@ -160,8 +184,9 @@ public class DialogoCobroEfectivo extends JDialog {
         try {
             String raw = txtPagaCon.getText().trim().replace(",", ".");
             if (raw.isEmpty()) {
-                lblVuelto.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
+                lblVuelto.setForeground(EstiloUI.colorTextoPeligro());
                 lblVuelto.setText("INGRESE MONTO");
+                lblAvisoCaja.setVisible(false);
                 return;
             }
             BigDecimal recibido = MonedaUtil.redondearMoneda(Double.parseDouble(raw));
@@ -169,13 +194,27 @@ public class DialogoCobroEfectivo extends JDialog {
             if (dif.compareTo(BigDecimal.ZERO) < 0) {
                 lblVuelto.setForeground(EstiloUI.colorTextoPeligro());
                 lblVuelto.setText(String.format("FALTAN: $ %.2f", Double.valueOf(dif.abs().doubleValue())));
+                lblAvisoCaja.setVisible(false);
             } else {
                 lblVuelto.setForeground(EstiloUI.colorTextoExito());
                 lblVuelto.setText(String.format("VUELTO: $ %.2f", Double.valueOf(dif.doubleValue())));
+                if (efectivoDisponibleEnCaja != null && dif.compareTo(efectivoDisponibleEnCaja) > 0) {
+                    lblAvisoCaja.setBackground(EstiloUI.colorSuperficieAdvertencia());
+                    lblAvisoCaja.setForeground(EstiloUI.colorTextoAdvertencia());
+                    lblAvisoCaja.setText(String.format(
+                            "<html><center>Aviso: el efectivo estimado en caja ($ %.2f) es menor al vuelto ($ %.2f).<br>"
+                                    + "Puede cobrar igual; si usa cambio externo, regístrelo como ingreso en Caja.</center></html>",
+                            Double.valueOf(efectivoDisponibleEnCaja.doubleValue()),
+                            Double.valueOf(dif.doubleValue())));
+                    lblAvisoCaja.setVisible(true);
+                } else {
+                    lblAvisoCaja.setVisible(false);
+                }
             }
         } catch (NumberFormatException ex) {
-            lblVuelto.setForeground(EstiloUI.COLOR_BOTON_PELIGRO);
+            lblVuelto.setForeground(EstiloUI.colorTextoPeligro());
             lblVuelto.setText("MONTO INVÁLIDO");
+            lblAvisoCaja.setVisible(false);
         }
     }
 

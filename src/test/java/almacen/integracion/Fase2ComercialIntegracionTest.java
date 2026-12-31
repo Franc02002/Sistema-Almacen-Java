@@ -154,10 +154,12 @@ class Fase2ComercialIntegracionTest {
         assertTrue(controlador.registrarNuevoClienteDeudor("Carlos Perez", "30111222", "2984000000", "Mitre 100").startsWith("OK:"));
         ClienteDeudor carlos = controlador.obtenerClientesConDeuda().get(0);
 
-        // 1. Abrir turno de caja con $10.000 iniciales
+        // 1. Abrir turno de caja con $10.000 iniciales (antes debe devolver null el efectivo estimado)
+        assertNull(controlador.obtenerEfectivoEsperadoEnCajaAbierta());
         assertTrue(controlador.abrirTurnoCaja(10000.00).startsWith("OK:"));
         CajaTurno turno = controlador.obtenerTurnoCajaAbierto();
         assertNotNull(turno);
+        assertEquals(0, new BigDecimal("10000.00").compareTo(controlador.obtenerEfectivoEsperadoEnCajaAbierta()));
 
         // 2. Venta 1 en EFECTIVO por $3000 pagando con $5000 -> vuelto $2000
         controlador.iniciarNuevaVenta();
@@ -234,6 +236,7 @@ class Fase2ComercialIntegracionTest {
         assertFalse(cerrado.estaAbierta());
         assertEquals(0, new BigDecimal("-200.00").compareTo(cerrado.getDiferenciaDecimal()));
         assertNull(controlador.obtenerTurnoCajaAbierto());
+        assertNull(controlador.obtenerEfectivoEsperadoEnCajaAbierta());
 
         List<CajaTurno> historial = controlador.obtenerHistorialTurnosCaja(10);
         assertEquals(1, historial.size());

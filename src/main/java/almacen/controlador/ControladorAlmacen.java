@@ -1326,6 +1326,19 @@ public class ControladorAlmacen {
         return cajaTurnoDAO.obtenerTurnoAbierto();
     }
 
+    /**
+     * Devuelve el efectivo estimado disponible en el turno de caja abierto actual,
+     * o {@code null} si la caja se encuentra cerrada.
+     */
+    public BigDecimal obtenerEfectivoEsperadoEnCajaAbierta() {
+        CajaTurno abierto = cajaTurnoDAO.obtenerTurnoAbierto();
+        if (abierto == null) {
+            return null;
+        }
+        ResumenArqueoCaja arqueo = cajaTurnoDAO.calcularArqueo(abierto.getIdTurno());
+        return arqueo != null ? arqueo.getEfectivoEsperadoDecimal() : abierto.getMontoInicialEfectivoDecimal();
+    }
+
     public String abrirTurnoCaja(double montoInicialEfectivo) {
         if (Double.isNaN(montoInicialEfectivo) || Double.isInfinite(montoInicialEfectivo) || montoInicialEfectivo < 0) {
             return "ERROR: El fondo inicial de caja no puede ser negativo.";

@@ -1042,7 +1042,10 @@ public class VentanaNuevaVenta extends JPanel {
         BigDecimal montoRecibidoEfectivo = null;
 
         if ("EFECTIVO".equalsIgnoreCase(medioPago)) {
-            DialogoCobroEfectivo dlgEfectivo = new DialogoCobroEfectivo(ventanaPadre, actual.getMontoTotalDecimal());
+            DialogoCobroEfectivo dlgEfectivo = new DialogoCobroEfectivo(
+                    ventanaPadre,
+                    actual.getMontoTotalDecimal(),
+                    controlador.obtenerEfectivoEsperadoEnCajaAbierta());
             dlgEfectivo.setVisible(true);
             if (!dlgEfectivo.isConfirmado()) {
                 enfocarCampoCodigoBarras();

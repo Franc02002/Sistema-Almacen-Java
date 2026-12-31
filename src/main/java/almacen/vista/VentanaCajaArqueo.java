@@ -313,6 +313,18 @@ public class VentanaCajaArqueo extends JPanel {
         }
         try {
             double monto = entrada.trim().isEmpty() ? 0.0 : Double.parseDouble(entrada.trim().replace(",", "."));
+            if (monto == 0.0) {
+                int confCero = JOptionPane.showConfirmDialog(
+                        this,
+                        "¿Seguro que desea abrir el turno de caja con $ 0.00 de fondo inicial?\n"
+                                + "Si hay cambio físico en el cajón, conviene registrarlo ahora para que el arqueo cierre exacto.",
+                        "Confirmar Apertura con $ 0.00",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.WARNING_MESSAGE);
+                if (confCero != JOptionPane.YES_OPTION) {
+                    return;
+                }
+            }
             String rta = controlador.abrirTurnoCaja(monto);
             JOptionPane.showMessageDialog(this, rta);
             refrescarVista();
