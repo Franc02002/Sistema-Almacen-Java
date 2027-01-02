@@ -20,9 +20,30 @@ public class ConfiguracionEnv {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ConfiguracionEnv.class);
     private static final Map<String, String> VARIABLES_ARCHIVO = new HashMap<>();
+    private static final Map<String, String> OVERRIDES_UI = new HashMap<>();
     private static boolean cargado = false;
 
     private ConfiguracionEnv() {
+    }
+
+    /**
+     * Aplica overrides configurados en base de datos desde la interfaz gráfica
+     * (por ejemplo credenciales de Mercado Pago o modo simulación), con prioridad
+     * sobre el archivo {@code .env} cuando tienen valor definido.
+     */
+    public static synchronized void aplicarOverridesUi(Map<String, String> overrides) {
+        OVERRIDES_UI.clear();
+        if (overrides != null) {
+            for (Map.Entry<String, String> entry : overrides.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    OVERRIDES_UI.put(entry.getKey().trim(), entry.getValue().trim());
+                }
+            }
+        }
+    }
+
+    public static synchronized void limpiarOverridesUi() {
+        OVERRIDES_UI.clear();
     }
 
     /**
@@ -83,7 +104,11 @@ public class ConfiguracionEnv {
         if (!cargado) {
             recargar();
         }
-        String valor = VARIABLES_ARCHIVO.get(clave);
+        String valor = OVERRIDES_UI.get(clave);
+        if (valor != null && !valor.isEmpty()) {
+            return valor;
+        }
+        valor = VARIABLES_ARCHIVO.get(clave);
         if (valor == null || valor.isEmpty()) {
             valor = System.getenv(clave);
         }

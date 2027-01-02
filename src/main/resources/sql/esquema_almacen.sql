@@ -39,6 +39,14 @@ CREATE TABLE IF NOT EXISTS VENTA (
     id_cliente INTEGER NULL,
     saldo_pendiente DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
     referencia_mp VARCHAR(100) DEFAULT '' NOT NULL,
+    monto_recibido DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    vuelto DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    id_usuario INTEGER NULL,
+    usuario_nombre VARCHAR(80) DEFAULT '' NOT NULL,
+    id_turno INTEGER NULL,
+    motivo_anulacion VARCHAR(250) DEFAULT '' NOT NULL,
+    fecha_anulacion TIMESTAMP NULL,
+    usuario_anulacion VARCHAR(80) DEFAULT '' NOT NULL,
     CONSTRAINT fk_venta_cliente FOREIGN KEY (id_cliente) REFERENCES CLIENTE_DEUDOR(id_cliente)
 );
 

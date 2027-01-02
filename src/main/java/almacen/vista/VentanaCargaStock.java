@@ -223,7 +223,7 @@ public class VentanaCargaStock extends JPanel {
                 return false;
             }
         };
-        tablaPreviewExcel = new JTable(modeloTablaExcel);
+        tablaPreviewExcel = EstiloUI.crearTabla(modeloTablaExcel);
         EstiloUI.configurarTabla(tablaPreviewExcel);
         panelExcel.add(new JScrollPane(tablaPreviewExcel), BorderLayout.CENTER);
 

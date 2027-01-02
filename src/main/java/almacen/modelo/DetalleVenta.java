@@ -1,5 +1,6 @@
 package almacen.modelo;
 
+import almacen.util.GestorPromociones;
 import almacen.util.MonedaUtil;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -115,14 +116,8 @@ public class DetalleVenta {
         if (esItemPorPeso() || this.categoria == null || this.cantidad <= 0) {
             return false;
         }
-        String cat = this.categoria.trim();
-        if ("Higiene".equalsIgnoreCase(cat) && this.cantidad >= 4) {
-            return true;
-        }
-        if ("Galletitas".equalsIgnoreCase(cat) && this.cantidad >= 3) {
-            return true;
-        }
-        return false;
+        return GestorPromociones.obtenerPorcentajeDescuento(this.categoria, this.cantidad)
+                .compareTo(BigDecimal.ZERO) > 0;
     }
 
     public boolean tieneDescuentoAplicado() {
@@ -154,9 +149,7 @@ public class DetalleVenta {
                     .multiply(BigDecimal.valueOf(cantSegura))
                     .setScale(MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
 
-            this.porcentajeDescuento = aplicaDescuentoPromocional()
-                    ? PORCENTAJE_DTO_PROMO
-                    : MonedaUtil.CERO_MONEDA;
+            this.porcentajeDescuento = GestorPromociones.obtenerPorcentajeDescuento(this.categoria, cantSegura);
 
             BigDecimal pctSeguro = this.porcentajeDescuento;
             if (pctSeguro.compareTo(BigDecimal.ZERO) < 0) {

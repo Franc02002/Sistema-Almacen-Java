@@ -200,7 +200,7 @@ public class VentanaCuentasCorrientes extends JPanel {
                 return false;
             }
         };
-        tablaClientes = new JTable(modeloClientes);
+        tablaClientes = EstiloUI.crearTabla(modeloClientes);
         EstiloUI.configurarTabla(tablaClientes);
         tablaClientes.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         tablaClientes.getColumnModel().getColumn(0).setPreferredWidth(180);
@@ -266,7 +266,7 @@ public class VentanaCuentasCorrientes extends JPanel {
                 return false;
             }
         };
-        tablaTicketsPendientes = new JTable(modeloTicketsPendientes);
+        tablaTicketsPendientes = EstiloUI.crearTabla(modeloTicketsPendientes);
         EstiloUI.configurarTabla(tablaTicketsPendientes);
         tablaTicketsPendientes.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         panelTickets.add(new JScrollPane(tablaTicketsPendientes), BorderLayout.CENTER);
@@ -287,7 +287,7 @@ public class VentanaCuentasCorrientes extends JPanel {
                 return false;
             }
         };
-        tablaHistorialPagos = new JTable(modeloHistorialPagos);
+        tablaHistorialPagos = EstiloUI.crearTabla(modeloHistorialPagos);
         EstiloUI.configurarTabla(tablaHistorialPagos);
         panelPagos.add(new JScrollPane(tablaHistorialPagos), BorderLayout.CENTER);
 
@@ -303,7 +303,7 @@ public class VentanaCuentasCorrientes extends JPanel {
                 return false;
             }
         };
-        tablaHistorialCompras = new JTable(modeloHistorialCompras);
+        tablaHistorialCompras = EstiloUI.crearTabla(modeloHistorialCompras);
         EstiloUI.configurarTabla(tablaHistorialCompras);
         tablaHistorialCompras.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         panelCompras.add(new JScrollPane(tablaHistorialCompras), BorderLayout.CENTER);
@@ -494,7 +494,8 @@ public class VentanaCuentasCorrientes extends JPanel {
                     boolean debe = listaClientesVisibles.get(row).getDeudaTotalActualDecimal()
                             .compareTo(BigDecimal.ZERO) > 0;
                     if (!isSelected) {
-                        lbl.setForeground(debe ? EstiloUI.COLOR_BOTON_PELIGRO : new Color(46, 125, 50));
+                        lbl.setBackground(EstiloUI.colorTablaFondo());
+                        lbl.setForeground(debe ? EstiloUI.colorTextoPeligro() : EstiloUI.colorTextoExito());
                     }
                 }
                 return lbl;
@@ -769,7 +770,7 @@ public class VentanaCuentasCorrientes extends JPanel {
                 String.format("$ %.2f", Double.valueOf(d.getSubtotal()))
             });
         }
-        JTable tabla = new JTable(mod);
+        JTable tabla = EstiloUI.crearTabla(mod);
         EstiloUI.configurarTabla(tabla);
         tabla.getColumnModel().getColumn(0).setMaxWidth(45);
         tabla.getColumnModel().getColumn(1).setPreferredWidth(280);
@@ -873,8 +874,21 @@ public class VentanaCuentasCorrientes extends JPanel {
                 txtMontoPago.setText("0.00");
                 txtObservacionPago.setText("Entrega a cuenta");
                 alMostrarPanel();
-                JOptionPane.showMessageDialog(this, resumenRecibo,
-                        "Pago Registrado con Éxito", JOptionPane.INFORMATION_MESSAGE);
+                String textoTicketRecibo = controlador.formatearReciboFiado(recibo, cli.getNombreCompleto());
+                Object[] opciones = new Object[] { "Imprimir Recibo / PDF", "Cerrar" };
+                int resp = JOptionPane.showOptionDialog(this, resumenRecibo,
+                        "Pago Registrado con Éxito",
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                        null, opciones, opciones[1]);
+                if (resp == 0) {
+                    try {
+                        controlador.imprimirComprobante(textoTicketRecibo, "Recibo Fiado #" + recibo.getIdPago());
+                    } catch (java.awt.print.PrinterException exPrint) {
+                        JOptionPane.showMessageDialog(this,
+                                "Error al imprimir el recibo: " + exPrint.getMessage(),
+                                "Error de Impresión", JOptionPane.ERROR_MESSAGE);
+                    }
+                }
             } else {
                 JOptionPane.showMessageDialog(this,
                         "No se pudo registrar el pago. Verifique el monto ingresado.",

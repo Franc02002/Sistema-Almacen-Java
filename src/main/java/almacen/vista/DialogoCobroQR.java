@@ -345,7 +345,8 @@ public class DialogoCobroQR extends JDialog {
                 publish("1/2 Publicando orden en el QR fijo de Mercado Pago (Instore Orders)...");
                 // Llamada HTTP PUT bloqueante hacia api.mercadopago.com a través del
                 // controlador.
-                ResultadoCobroMP respPublicacion = controlador.publicarOrdenEnQrMercadoPago(externalReference);
+                ResultadoCobroMP respPublicacion = controlador.publicarOrdenEnQrMercadoPago(
+                        externalReference, montoTotalCobrar);
 
                 if (respPublicacion.isError()) {
                     // En producción (!modoSimulacion), si falla la publicación retornamos el error
@@ -391,7 +392,7 @@ public class DialogoCobroQR extends JDialog {
                     if (!respPublicacion.isError()) {
                         intento++;
                         ResultadoCobroMP estadoActual = controlador
-                                .consultarEstadoCobroQrMercadoPago(externalReference);
+                                .consultarEstadoCobroQrMercadoPago(externalReference, montoTotalCobrar);
                         if (estadoActual.isAprobado()) {
                             // ¡Pago acreditado! Retorna el resultado y dispara done() en el EDT.
                             return estadoActual;

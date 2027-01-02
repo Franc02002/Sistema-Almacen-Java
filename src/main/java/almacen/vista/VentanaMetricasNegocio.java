@@ -180,7 +180,7 @@ public class VentanaMetricasNegocio extends JPanel {
                 return false;
             }
         };
-        tablaMasVendidos = new JTable(modeloMasVendidos);
+        tablaMasVendidos = EstiloUI.crearTabla(modeloMasVendidos);
         EstiloUI.configurarTabla(tablaMasVendidos);
         tablaMasVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
         tablaMasVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
@@ -194,7 +194,7 @@ public class VentanaMetricasNegocio extends JPanel {
                 return false;
             }
         };
-        tablaMenosVendidos = new JTable(modeloMenosVendidos);
+        tablaMenosVendidos = EstiloUI.crearTabla(modeloMenosVendidos);
         EstiloUI.configurarTabla(tablaMenosVendidos);
         tablaMenosVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
         tablaMenosVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
@@ -246,7 +246,7 @@ public class VentanaMetricasNegocio extends JPanel {
                 return false;
             }
         };
-        tablaSemana = new JTable(modeloSemana);
+        tablaSemana = EstiloUI.crearTabla(modeloSemana);
         EstiloUI.configurarTabla(tablaSemana);
         panelDer.add(new JScrollPane(tablaSemana), BorderLayout.CENTER);
 
