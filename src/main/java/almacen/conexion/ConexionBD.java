@@ -177,6 +177,8 @@ public class ConexionBD {
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT 0 NOT NULL, "
@@ -211,6 +213,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INTEGER DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -303,6 +307,8 @@ public class ConexionBD {
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT FALSE NOT NULL, "
@@ -337,6 +343,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INT DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -429,6 +437,8 @@ public class ConexionBD {
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT FALSE NOT NULL, "
@@ -463,6 +473,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INTEGER DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "CONSTRAINT fk_det_venta FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "CONSTRAINT fk_det_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -569,6 +581,10 @@ public class ConexionBD {
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN descripcion_item VARCHAR(160) DEFAULT '' NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN gramos_vendidos INTEGER DEFAULT 0 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PRODUCTO ADD COLUMN precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PRODUCTO ADD COLUMN porcentaje_ganancia_objetivo DECIMAL(8,2) NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
 
                 // Migración de columna explícita es_pesable preservando comportamiento en bases preexistentes
                 boolean colPesableNueva = intentarEjecutarDdl(

@@ -2,7 +2,9 @@ package almacen.dao;
 
 import almacen.conexion.ConexionBD;
 import almacen.modelo.ModoAjustePrecio;
+import almacen.modelo.ModoRedondeoPrecio;
 import almacen.modelo.Producto;
+import almacen.modelo.VistaPreviaAjustePrecio;
 import almacen.util.MonedaUtil;
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -10,6 +12,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,7 +45,8 @@ public class ProductoDAO {
     }
 
     public Producto buscarPorCodigoBarrasEnConexion(Connection conn, String codigoBarras) throws SQLException {
-        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
+        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, precio_costo, "
+                + "porcentaje_ganancia_objetivo, stock_actual, "
                 + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE codigo_barras = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, codigoBarras.trim());
@@ -57,7 +61,8 @@ public class ProductoDAO {
 
     public List<Producto> listarTodos() {
         List<Producto> lista = new ArrayList<>();
-        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
+        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, precio_costo, "
+                + "porcentaje_ganancia_objetivo, stock_actual, "
                 + "stock_minimo, es_pesable, activo FROM PRODUCTO WHERE activo = TRUE ORDER BY nombre ASC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
@@ -84,7 +89,8 @@ public class ProductoDAO {
             return null;
         }
         String excluir = excluirCodigoBarras != null ? excluirCodigoBarras.trim() : "";
-        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, stock_actual, "
+        String sql = "SELECT codigo_barras, nombre, categoria, precio_unitario, precio_costo, "
+                + "porcentaje_ganancia_objetivo, stock_actual, "
                 + "stock_minimo, es_pesable, activo FROM PRODUCTO "
                 + "WHERE activo = TRUE AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND codigo_barras <> ? "
                 + "LIMIT 1";
@@ -116,16 +122,24 @@ public class ProductoDAO {
     }
 
     public boolean insertarProductoEnConexion(Connection conn, Producto producto) throws SQLException {
-        String sql = "INSERT INTO PRODUCTO (codigo_barras, nombre, categoria, precio_unitario, "
-                + "stock_actual, stock_minimo, es_pesable, activo) VALUES (?, ?, ?, ?, ?, ?, ?, TRUE)";
+        String sql = "INSERT INTO PRODUCTO (codigo_barras, nombre, categoria, precio_unitario, precio_costo, "
+                + "porcentaje_ganancia_objetivo, stock_actual, stock_minimo, es_pesable, activo) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, producto.getCodigoBarras().trim());
             ps.setString(2, producto.getNombre().trim());
             ps.setString(3, producto.getCategoria().trim());
             ps.setDouble(4, producto.getPrecioUnitarioDecimal().doubleValue());
-            ps.setDouble(5, producto.getStockActualDecimal().doubleValue());
-            ps.setDouble(6, producto.getStockMinimoDecimal().doubleValue());
-            ps.setBoolean(7, producto.esProductoPesable());
+            ps.setDouble(5, producto.getPrecioCostoDecimal().doubleValue());
+            BigDecimal pctObj = producto.getPorcentajeGananciaObjetivoGuardado();
+            if (pctObj != null) {
+                ps.setDouble(6, pctObj.doubleValue());
+            } else {
+                ps.setNull(6, Types.DECIMAL);
+            }
+            ps.setDouble(7, producto.getStockActualDecimal().doubleValue());
+            ps.setDouble(8, producto.getStockMinimoDecimal().doubleValue());
+            ps.setBoolean(9, producto.esProductoPesable());
             return ps.executeUpdate() > 0;
         }
     }
@@ -141,17 +155,25 @@ public class ProductoDAO {
     }
 
     public boolean actualizarProductoEnConexion(Connection conn, Producto producto) throws SQLException {
-        String sql = "UPDATE PRODUCTO SET nombre = ?, categoria = ?, precio_unitario = ?, "
-                + "stock_actual = ?, stock_minimo = ?, es_pesable = ?, activo = ? WHERE codigo_barras = ?";
+        String sql = "UPDATE PRODUCTO SET nombre = ?, categoria = ?, precio_unitario = ?, precio_costo = ?, "
+                + "porcentaje_ganancia_objetivo = ?, stock_actual = ?, stock_minimo = ?, es_pesable = ?, activo = ? "
+                + "WHERE codigo_barras = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, producto.getNombre().trim());
             ps.setString(2, producto.getCategoria().trim());
             ps.setDouble(3, producto.getPrecioUnitarioDecimal().doubleValue());
-            ps.setDouble(4, producto.getStockActualDecimal().doubleValue());
-            ps.setDouble(5, producto.getStockMinimoDecimal().doubleValue());
-            ps.setBoolean(6, producto.esProductoPesable());
-            ps.setBoolean(7, producto.isActivo());
-            ps.setString(8, producto.getCodigoBarras().trim());
+            ps.setDouble(4, producto.getPrecioCostoDecimal().doubleValue());
+            BigDecimal pctObj = producto.getPorcentajeGananciaObjetivoGuardado();
+            if (pctObj != null) {
+                ps.setDouble(5, pctObj.doubleValue());
+            } else {
+                ps.setNull(5, Types.DECIMAL);
+            }
+            ps.setDouble(6, producto.getStockActualDecimal().doubleValue());
+            ps.setDouble(7, producto.getStockMinimoDecimal().doubleValue());
+            ps.setBoolean(8, producto.esProductoPesable());
+            ps.setBoolean(9, producto.isActivo());
+            ps.setString(10, producto.getCodigoBarras().trim());
             return ps.executeUpdate() > 0;
         }
     }
@@ -283,15 +305,34 @@ public class ProductoDAO {
      * devolviendo -1.
      */
     public int actualizarPreciosMontoFijoEnLote(List<String> codigosBarras, double monto, ModoAjustePrecio modo) {
+        return actualizarPreciosYCostosEnLote(codigosBarras, monto, modo);
+    }
+
+    /**
+     * Aplica de forma transaccional (ACID) cualquiera de los modos de ajuste
+     * ({@link ModoAjustePrecio}) sobre los productos seleccionados, actualizando
+     * {@code precio_unitario} y, cuando corresponde, {@code precio_costo}.
+     * Si algún producto produce un resultado inválido, revierte todo el lote y
+     * devuelve -1.
+     */
+    public int actualizarPreciosYCostosEnLote(List<String> codigosBarras, double valor, ModoAjustePrecio modo) {
+        return actualizarPreciosYCostosEnLote(codigosBarras, valor, modo, ModoRedondeoPrecio.MAS_CERCANO);
+    }
+
+    public int actualizarPreciosYCostosEnLote(List<String> codigosBarras, double valor,
+            ModoAjustePrecio modo, ModoRedondeoPrecio modoRedondeo) {
         if (codigosBarras == null || codigosBarras.isEmpty() || modo == null
-                || Double.isNaN(monto) || Double.isInfinite(monto) || monto <= 0.0) {
+                || Double.isNaN(valor) || Double.isInfinite(valor)) {
+            return -1;
+        }
+        if (modo != ModoAjustePrecio.MANTENER_MARGEN_PORCENTAJE_COSTO && valor <= 0.0) {
+            return -1;
+        }
+        if (modo == ModoAjustePrecio.MANTENER_MARGEN_PORCENTAJE_COSTO && valor == 0.0) {
             return -1;
         }
 
-        BigDecimal montoDecimal = MonedaUtil.redondearMoneda(monto);
-        if (montoDecimal.compareTo(BigDecimal.ZERO) <= 0) {
-            return -1;
-        }
+        BigDecimal valorDecimal = MonedaUtil.redondearMoneda(valor);
 
         Set<String> codigosUnicos = new LinkedHashSet<>();
         for (int i = 0; i < codigosBarras.size(); i++) {
@@ -304,44 +345,42 @@ public class ProductoDAO {
             return -1;
         }
 
-        String sqlUpdate = "UPDATE PRODUCTO SET precio_unitario = ? WHERE codigo_barras = ? AND activo = TRUE";
+        String sqlUpdate = "UPDATE PRODUCTO SET precio_unitario = ?, precio_costo = ?, "
+                + "porcentaje_ganancia_objetivo = ? WHERE codigo_barras = ? AND activo = TRUE";
         Connection conn = null;
         try {
             conn = ConexionBD.obtenerConexion();
             conn.setAutoCommit(false);
 
-            List<String> listaCodigos = new ArrayList<>(codigosUnicos.size());
-            List<BigDecimal> nuevosPrecios = new ArrayList<>(codigosUnicos.size());
+            List<VistaPreviaAjustePrecio> cambios = new ArrayList<>(codigosUnicos.size());
 
             for (String cod : codigosUnicos) {
                 Producto p = buscarPorCodigoBarrasEnConexion(conn, cod);
                 if (p == null || !p.isActivo()) {
                     continue;
                 }
-                BigDecimal actual = p.getPrecioUnitarioDecimal();
-                BigDecimal calculado;
-                if (modo == ModoAjustePrecio.SUMAR_MONTO) {
-                    calculado = MonedaUtil.redondearMoneda(actual.add(montoDecimal));
-                } else if (modo == ModoAjustePrecio.RESTAR_MONTO) {
-                    calculado = MonedaUtil.redondearMoneda(actual.subtract(montoDecimal));
-                } else {
-                    calculado = montoDecimal;
-                }
-
-                if (calculado.compareTo(BigDecimal.ZERO) <= 0) {
+                VistaPreviaAjustePrecio sim = VistaPreviaAjustePrecio.simular(p, valorDecimal, modo, modoRedondeo);
+                if (!sim.isValido()) {
                     conn.rollback();
                     conn.setAutoCommit(true);
                     return -1;
                 }
-                listaCodigos.add(cod);
-                nuevosPrecios.add(calculado);
+                cambios.add(sim);
             }
 
             int actualizados = 0;
             try (PreparedStatement psUpd = conn.prepareStatement(sqlUpdate)) {
-                for (int i = 0; i < listaCodigos.size(); i++) {
-                    psUpd.setDouble(1, nuevosPrecios.get(i).doubleValue());
-                    psUpd.setString(2, listaCodigos.get(i));
+                for (int i = 0; i < cambios.size(); i++) {
+                    VistaPreviaAjustePrecio c = cambios.get(i);
+                    psUpd.setDouble(1, c.getVentaDespues().doubleValue());
+                    psUpd.setDouble(2, c.getCostoDespues().doubleValue());
+                    BigDecimal pctObjDesp = c.getPorcentajeObjetivoDespues();
+                    if (pctObjDesp != null) {
+                        psUpd.setDouble(3, pctObjDesp.doubleValue());
+                    } else {
+                        psUpd.setNull(3, Types.DECIMAL);
+                    }
+                    psUpd.setString(4, c.getCodigoBarras());
                     actualizados += psUpd.executeUpdate();
                 }
             }
@@ -350,7 +389,7 @@ public class ProductoDAO {
             conn.setAutoCommit(true);
             return actualizados;
         } catch (SQLException e) {
-            LOGGER.error("Error en actualización masiva por monto fijo ({})", modo, e);
+            LOGGER.error("Error en actualización masiva de precios ({})", modo, e);
             revertirSilencioso(conn);
             return -1;
         }
@@ -414,7 +453,32 @@ public class ProductoDAO {
         return true;
     }
 
-    public boolean descontarStockTransaccional(Connection connTransaccional, String codigoBarras,
+    /**
+     * Registra un movimiento de auditoría en {@code MOVIMIENTO_STOCK} dentro de una
+     * transacción abierta
+     * (permite diferencias positivas, negativas o cero, por ejemplo en reemplazos
+     * de inventario inicial).
+     */
+    public void registrarMovimientoStockEnConexion(Connection conn, String codigoBarras, BigDecimal diferenciaCantidad,
+            String origen, String observacion) throws SQLException {
+        BigDecimal difExacta = MonedaUtil.redondearPeso(diferenciaCantidad);
+        String obsSegura = observacion != null ? observacion.trim() : "";
+        if (obsSegura.length() > 195) {
+            obsSegura = obsSegura.substring(0, 195);
+        }
+        String sqlMov = "INSERT INTO MOVIMIENTO_STOCK (codigo_barras, fecha_hora, cantidad_agregada, origen, observacion) "
+                + "VALUES (?, ?, ?, ?, ?)";
+        try (PreparedStatement psMov = conn.prepareStatement(sqlMov)) {
+            psMov.setString(1, codigoBarras.trim());
+            psMov.setTimestamp(2, new Timestamp(System.currentTimeMillis()));
+            psMov.setDouble(3, difExacta.doubleValue());
+            psMov.setString(4, origen);
+            psMov.setString(5, obsSegura);
+            psMov.executeUpdate();
+        }
+    }
+
+    boolean descontarStockTransaccinal(Connection connTransaccional, String codigoBarras,
             BigDecimal cantidadADescontar) throws SQLException {
         BigDecimal cantidadExacta = MonedaUtil.redondearPeso(cantidadADescontar);
         String sql = "UPDATE PRODUCTO SET stock_actual = ROUND(stock_actual - ?, 4) "
@@ -428,22 +492,25 @@ public class ProductoDAO {
     }
 
     public boolean descontarStockTransaccional(Connection connTransaccional, String codigoBarras,
-            double cantidadADescontar) throws SQLException {
-        return descontarStockTransaccional(connTransaccional, codigoBarras,
+            BigDecimal cantidadADescontar) throws SQLException {
+        return descontarStockTransaccinal(connTransaccional, codigoBarras,
                 MonedaUtil.redondearPeso(cantidadADescontar));
     }
 
     private Producto mapearProducto(ResultSet rs) throws SQLException {
+        double pctObjVal = rs.getDouble("porcentaje_ganancia_objetivo");
+        BigDecimal pctObj = rs.wasNull() ? null : MonedaUtil.redondearMoneda(pctObjVal);
         return new Producto(
                 rs.getString("codigo_barras"),
                 rs.getString("nombre"),
                 rs.getString("categoria"),
                 MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario")),
+                MonedaUtil.redondearMoneda(rs.getDouble("precio_costo")),
+                pctObj,
                 MonedaUtil.redondearPeso(rs.getDouble("stock_actual")),
                 MonedaUtil.redondearPeso(rs.getDouble("stock_minimo")),
                 rs.getBoolean("es_pesable"),
-                rs.getBoolean("activo")
-        );
+                rs.getBoolean("activo"));
     }
 
     private void revertirSilencioso(Connection conn) {

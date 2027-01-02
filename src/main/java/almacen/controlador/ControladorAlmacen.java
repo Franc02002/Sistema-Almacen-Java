@@ -13,6 +13,8 @@ import almacen.modelo.ClienteDeudor;
 import almacen.modelo.ConfiguracionNegocio;
 import almacen.modelo.DetalleVenta;
 import almacen.modelo.ModoAjustePrecio;
+import almacen.modelo.ModoImportacionCatalogo;
+import almacen.modelo.ModoRedondeoPrecio;
 import almacen.modelo.MovimientoCaja;
 import almacen.modelo.PagoDeuda;
 import almacen.modelo.PagoVenta;
@@ -24,11 +26,13 @@ import almacen.modelo.ResumenMetricaDia;
 import almacen.modelo.ResumenProductoVenta;
 import almacen.modelo.Usuario;
 import almacen.modelo.Venta;
+import almacen.modelo.VistaPreviaAjustePrecio;
 import almacen.servicio.ImpresionTicketService;
 import almacen.servicio.MercadoPagoService;
 import almacen.util.FilaCargaStock;
 import almacen.util.LectorPlanillaExcel;
 import almacen.util.MonedaUtil;
+import almacen.util.RedondeoComercialUtil;
 import java.awt.print.PrinterException;
 import java.io.File;
 import java.io.IOException;
@@ -149,6 +153,39 @@ public class ControladorAlmacen {
     public String guardarProducto(String codigoBarras, String nombre, String categoria,
             double precioUnitario, double stockInicial, double stockMinimo,
             boolean esPesable) {
+        Producto existente = (codigoBarras != null && !codigoBarras.trim().isEmpty())
+                ? productoDAO.buscarPorCodigoBarras(codigoBarras.trim())
+                : null;
+        double costoPreservado = existente != null ? existente.getPrecioCosto() : 0.0;
+        return guardarProducto(codigoBarras, nombre, categoria, precioUnitario, costoPreservado,
+                stockInicial, stockMinimo, esPesable);
+    }
+
+    /**
+     * Registra o actualiza un producto indicando precio de venta, precio de costo
+     * y modalidad explícita ({@code esPesable}).
+     */
+    public String guardarProducto(String codigoBarras, String nombre, String categoria,
+            double precioUnitario, double precioCosto, double stockInicial, double stockMinimo,
+            boolean esPesable) {
+        return guardarProducto(codigoBarras, nombre, categoria, precioUnitario, precioCosto,
+                stockInicial, stockMinimo, esPesable, null);
+    }
+
+    /**
+     * Registra o actualiza un producto. Si {@code porcentajeObjetivoPreservado} es
+     * no nulo
+     * (por ejemplo al aplicar un recálculo automático con redondeo al subir el
+     * costo),
+     * conserva ese porcentaje objetivo sin sobrescribirlo con el margen inflado por
+     * el redondeo.
+     * Si es {@code null} (alta o edición manual del precio de venta), recalcula el
+     * objetivo
+     * a partir de compra y venta.
+     */
+    public String guardarProducto(String codigoBarras, String nombre, String categoria,
+            double precioUnitario, double precioCosto, double stockInicial, double stockMinimo,
+            boolean esPesable, BigDecimal porcentajeObjetivoPreservado) {
         if (codigoBarras == null || codigoBarras.trim().isEmpty()) {
             return "ERROR: El código de barras es obligatorio.";
         }
@@ -156,7 +193,10 @@ public class ControladorAlmacen {
             return "ERROR: El nombre del producto es obligatorio.";
         }
         if (Double.isNaN(precioUnitario) || Double.isInfinite(precioUnitario) || precioUnitario <= 0) {
-            return "ERROR: El precio debe ser mayor a $0.00.";
+            return "ERROR: El precio de venta debe ser mayor a $0.00.";
+        }
+        if (Double.isNaN(precioCosto) || Double.isInfinite(precioCosto) || precioCosto < 0) {
+            return "ERROR: El precio de costo no puede ser negativo.";
         }
         if (Double.isNaN(stockInicial) || Double.isInfinite(stockInicial) || stockInicial < 0) {
             return "ERROR: El stock no puede ser negativo.";
@@ -165,11 +205,12 @@ public class ControladorAlmacen {
         String codigoLimpio = codigoBarras.trim();
         String catLimpia = (categoria == null || categoria.trim().isEmpty()) ? "Almacén" : categoria.trim();
         BigDecimal precioDec = MonedaUtil.redondearMoneda(precioUnitario);
+        BigDecimal costoDec = MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(precioCosto));
         BigDecimal stockDec = MonedaUtil.redondearPeso(stockInicial);
         BigDecimal minDec = MonedaUtil.maximoCeroPeso(MonedaUtil.redondearPeso(stockMinimo));
 
         if (precioDec.compareTo(BigDecimal.ZERO) <= 0) {
-            return "ERROR: El precio debe ser mayor a $0.00.";
+            return "ERROR: El precio de venta debe ser mayor a $0.00.";
         }
 
         Producto existente = productoDAO.buscarPorCodigoBarras(codigoLimpio);
@@ -180,10 +221,16 @@ public class ControladorAlmacen {
                     nombre.trim(),
                     catLimpia,
                     precioDec,
+                    costoDec,
                     stockDec,
                     minDec,
                     esPesable,
                     true);
+            if (porcentajeObjetivoPreservado != null) {
+                nuevo.setPorcentajeGananciaObjetivoDecimal(porcentajeObjetivoPreservado);
+            } else {
+                nuevo.recalcularPorcentajeGananciaObjetivoDesdePrecios();
+            }
             boolean ok = productoDAO.insertarProducto(nuevo);
             if (ok) {
                 return "OK: Producto '" + nuevo.getNombre() + "' registrado con éxito.";
@@ -194,6 +241,12 @@ public class ControladorAlmacen {
             existente.setNombre(nombre.trim());
             existente.setCategoria(catLimpia);
             existente.setPrecioUnitarioDecimal(precioDec);
+            existente.setPrecioCostoDecimal(costoDec);
+            if (porcentajeObjetivoPreservado != null) {
+                existente.setPorcentajeGananciaObjetivoDecimal(porcentajeObjetivoPreservado);
+            } else {
+                existente.recalcularPorcentajeGananciaObjetivoDesdePrecios();
+            }
             existente.setStockActualDecimal(stockDec);
             existente.setStockMinimoDecimal(minDec);
             existente.setEsPesable(esPesable);
@@ -208,10 +261,47 @@ public class ControladorAlmacen {
         }
     }
 
+    public ModoRedondeoPrecio getModoRedondeoDefecto() {
+        return getConfiguracionNegocio().getModoRedondeoDefecto();
+    }
+
+    /**
+     * Simula la actualización automática individual del precio de venta de un
+     * producto
+     * cuando cambia su precio de costo, aplicando el redondeo escalonado comercial
+     * sin alterar el porcentaje de ganancia objetivo.
+     */
+    public VistaPreviaAjustePrecio simularAjusteIndividualPorCosto(String codigoBarras,
+            double nuevoCosto,
+            ModoRedondeoPrecio modoRedondeo) {
+        Producto prod = buscarProductoPorCodigo(codigoBarras);
+        if (prod == null || Double.isNaN(nuevoCosto) || Double.isInfinite(nuevoCosto) || nuevoCosto <= 0.0) {
+            return null;
+        }
+        ModoRedondeoPrecio modoEfectivo = modoRedondeo != null ? modoRedondeo : getModoRedondeoDefecto();
+        return VistaPreviaAjustePrecio.simular(
+                prod,
+                MonedaUtil.redondearMoneda(nuevoCosto),
+                ModoAjustePrecio.MANTENER_MARGEN_NUEVO_COSTO,
+                modoEfectivo);
+    }
+
+    public BigDecimal calcularPrecioVentaPorMargen(double precioCosto, double porcentajeRecargo) {
+        if (Double.isNaN(precioCosto) || Double.isInfinite(precioCosto) || precioCosto <= 0
+                || Double.isNaN(porcentajeRecargo) || Double.isInfinite(porcentajeRecargo)) {
+            return MonedaUtil.CERO_MONEDA;
+        }
+        return Producto.calcularPrecioVentaDesdeCostoYMargen(
+                MonedaUtil.redondearMoneda(precioCosto),
+                MonedaUtil.redondearMoneda(porcentajeRecargo));
+    }
+
     /**
      * Elimina (da de baja lógica) un producto de forma robusta:
-     * exige rol ADMIN o ENCARGADO, motivo obligatorio, bloquea si está cargado en el carrito actual,
-     * preserva intacto el historial de tickets/métricas y registra auditoría en {@code MOVIMIENTO_STOCK}.
+     * exige rol ADMIN o ENCARGADO, motivo obligatorio, bloquea si está cargado en
+     * el carrito actual,
+     * preserva intacto el historial de tickets/métricas y registra auditoría en
+     * {@code MOVIMIENTO_STOCK}.
      */
     public String eliminarProducto(String codigoBarras, String motivo) {
         if (usuarioActual != null && !usuarioActual.puedeGestionarProductos()) {
@@ -230,7 +320,8 @@ public class ControladorAlmacen {
             return "ERROR: El producto con código [" + codigoLimpio + "] no existe o ya fue eliminado.";
         }
 
-        // Proteger coherencia del punto de venta si el artículo está en el carrito actual
+        // Proteger coherencia del punto de venta si el artículo está en el carrito
+        // actual
         List<DetalleVenta> enCarrito = ventaEnCurso.getDetalles();
         for (int i = 0; i < enCarrito.size(); i++) {
             if (codigoLimpio.equals(enCarrito.get(i).getCodigoBarras())) {
@@ -279,18 +370,65 @@ public class ControladorAlmacen {
      * 3L").
      */
     public String actualizarPreciosMontoFijoEnLote(List<String> codigosBarras, double monto, ModoAjustePrecio modo) {
+        return aplicarAjustePreciosEnLote(codigosBarras, monto, modo);
+    }
+
+    /**
+     * Genera la vista previa "Antes -> Después" para una lista de códigos de barras
+     * bajo cualquiera de los modos de {@link ModoAjustePrecio}.
+     */
+    public List<VistaPreviaAjustePrecio> previsualizarAjustePreciosEnLote(
+            List<String> codigosBarras, double valor, ModoAjustePrecio modo) {
+        return previsualizarAjustePreciosEnLote(codigosBarras, valor, modo, getModoRedondeoDefecto());
+    }
+
+    public List<VistaPreviaAjustePrecio> previsualizarAjustePreciosEnLote(
+            List<String> codigosBarras, double valor, ModoAjustePrecio modo, ModoRedondeoPrecio modoRedondeo) {
+        List<VistaPreviaAjustePrecio> preview = new ArrayList<>();
+        if (codigosBarras == null || codigosBarras.isEmpty() || modo == null
+                || Double.isNaN(valor) || Double.isInfinite(valor)) {
+            return preview;
+        }
+        ModoRedondeoPrecio redondeoActivo = modoRedondeo != null ? modoRedondeo : getModoRedondeoDefecto();
+        BigDecimal valorDec = MonedaUtil.redondearMoneda(valor);
+        for (int i = 0; i < codigosBarras.size(); i++) {
+            String cod = codigosBarras.get(i);
+            Producto p = buscarProductoPorCodigo(cod);
+            if (p != null) {
+                preview.add(VistaPreviaAjustePrecio.simular(p, valorDec, modo, redondeoActivo));
+            }
+        }
+        return preview;
+    }
+
+    public String aplicarAjustePreciosEnLote(List<String> codigosBarras, double valor, ModoAjustePrecio modo) {
+        return aplicarAjustePreciosEnLote(codigosBarras, valor, modo, getModoRedondeoDefecto());
+    }
+
+    public String aplicarAjustePreciosEnLote(List<String> codigosBarras, double valor,
+            ModoAjustePrecio modo, ModoRedondeoPrecio modoRedondeo) {
         if (codigosBarras == null || codigosBarras.isEmpty()) {
             return "ERROR: Debe seleccionar al menos un producto para aplicar el ajuste.";
         }
         if (modo == null) {
             return "ERROR: Seleccione un modo de ajuste válido.";
         }
-        if (Double.isNaN(monto) || Double.isInfinite(monto) || monto <= 0.0) {
+        if (Double.isNaN(valor) || Double.isInfinite(valor)) {
+            return "ERROR: El valor ingresado no es válido.";
+        }
+        if (modo != ModoAjustePrecio.MANTENER_MARGEN_PORCENTAJE_COSTO && valor <= 0.0) {
             return "ERROR: El monto ingresado debe ser mayor a $0.00.";
         }
+        if (modo == ModoAjustePrecio.MANTENER_MARGEN_PORCENTAJE_COSTO && valor == 0.0) {
+            return "ERROR: El porcentaje ingresado debe ser distinto de 0%.";
+        }
 
-        int actualizados = productoDAO.actualizarPreciosMontoFijoEnLote(codigosBarras, monto, modo);
+        ModoRedondeoPrecio redondeoActivo = modoRedondeo != null ? modoRedondeo : getModoRedondeoDefecto();
+        int actualizados = productoDAO.actualizarPreciosYCostosEnLote(codigosBarras, valor, modo, redondeoActivo);
         if (actualizados < 0) {
+            if (modo == ModoAjustePrecio.MANTENER_MARGEN_NUEVO_COSTO) {
+                return "ERROR: Operación cancelada. Algún producto seleccionado no tiene Precio de Compra base cargado o generaría un precio inválido.";
+            }
             return "ERROR: Operación cancelada porque al menos un producto quedaría con precio $0.00 o negativo.";
         }
         if (actualizados == 0) {
@@ -298,12 +436,17 @@ public class ControladorAlmacen {
         }
 
         String accionTxt;
-        if (modo == ModoAjustePrecio.SUMAR_MONTO) {
-            accionTxt = String.format("sumaron +$ %.2f a", Double.valueOf(monto));
+        if (modo == ModoAjustePrecio.MANTENER_MARGEN_NUEVO_COSTO) {
+            accionTxt = String.format("actualizó el costo a $ %.2f manteniendo el %% de recargo en",
+                    Double.valueOf(valor));
+        } else if (modo == ModoAjustePrecio.MANTENER_MARGEN_PORCENTAJE_COSTO) {
+            accionTxt = String.format("aplicó un %+.2f%% manteniendo el margen en", Double.valueOf(valor));
+        } else if (modo == ModoAjustePrecio.SUMAR_MONTO) {
+            accionTxt = String.format("sumaron +$ %.2f a la venta de", Double.valueOf(valor));
         } else if (modo == ModoAjustePrecio.RESTAR_MONTO) {
-            accionTxt = String.format("descontaron -$ %.2f en", Double.valueOf(monto));
+            accionTxt = String.format("descontaron -$ %.2f a la venta de", Double.valueOf(valor));
         } else {
-            accionTxt = String.format("fijó el precio de $ %.2f en", Double.valueOf(monto));
+            accionTxt = String.format("fijó el precio de venta en $ %.2f para", Double.valueOf(valor));
         }
         return String.format("OK: Se %s %d producto(s) seleccionado(s).", accionTxt, Integer.valueOf(actualizados));
     }
@@ -343,22 +486,119 @@ public class ControladorAlmacen {
         return "ERROR: Falló la actualización del stock en la base de datos.";
     }
 
+    public void generarPlantillaCatalogoCsv(File archivoDestino) throws IOException {
+        lectorExcel.generarPlantillaCatalogoCsv(archivoDestino);
+    }
+
     public List<FilaCargaStock> previsualizarPlanillaExcel(File archivoExcel) throws IOException {
+        return previsualizarImportacionCatalogo(
+                archivoExcel,
+                ModoImportacionCatalogo.CREAR_Y_SUMAR_STOCK,
+                false,
+                0.0,
+                getModoRedondeoDefecto());
+    }
+
+    /**
+     * Lee una planilla (.xlsx o .csv) y evalúa fila por fila qué acción se
+     * ejecutará
+     * según el {@link ModoImportacionCatalogo} elegido y la regla opcional de
+     * cálculo
+     * automático de precio de venta desde costo + % de ganancia con redondeo
+     * comercial.
+     */
+    public List<FilaCargaStock> previsualizarImportacionCatalogo(
+            File archivoExcel,
+            ModoImportacionCatalogo modo,
+            boolean calcularVentaDesdeCompra,
+            double porcentajeGananciaDefecto,
+            ModoRedondeoPrecio modoRedondeo) throws IOException {
         List<FilaCargaStock> filas = lectorExcel.interpretarArchivo(archivoExcel);
+        return evaluarPrevisualizacionImportacion(
+                filas, modo, calcularVentaDesdeCompra, porcentajeGananciaDefecto, modoRedondeo);
+    }
+
+    /**
+     * Re-evalúa en memoria una lista ya interpretada de {@link FilaCargaStock} sin
+     * volver
+     * a leer el archivo de disco (útil al cambiar modo de importación, % o redondeo
+     * en la UI).
+     */
+    public List<FilaCargaStock> evaluarPrevisualizacionImportacion(
+            List<FilaCargaStock> filas,
+            ModoImportacionCatalogo modo,
+            boolean calcularVentaDesdeCompra,
+            double porcentajeGananciaDefecto,
+            ModoRedondeoPrecio modoRedondeo) {
+        if (filas == null) {
+            return new ArrayList<>();
+        }
+        ModoImportacionCatalogo modoActivo = modo != null ? modo : ModoImportacionCatalogo.CREAR_Y_SUMAR_STOCK;
+        ModoRedondeoPrecio redondeoActivo = modoRedondeo != null ? modoRedondeo : getModoRedondeoDefecto();
+        boolean porcentajeValido = calcularVentaDesdeCompra
+                && !Double.isNaN(porcentajeGananciaDefecto)
+                && !Double.isInfinite(porcentajeGananciaDefecto)
+                && porcentajeGananciaDefecto >= 0.0;
+        BigDecimal pctDefectoDec = porcentajeValido ? MonedaUtil.redondearMoneda(porcentajeGananciaDefecto) : null;
+
         Map<String, Integer> primeraAparicionPorCodigo = new HashMap<>();
         Map<String, Double> precioVistoPorCodigo = new HashMap<>();
 
         for (int i = 0; i < filas.size(); i++) {
             FilaCargaStock fila = filas.get(i);
-            String cod = fila.getCodigoBarras();
-            Producto p = productoDAO.buscarPorCodigoBarras(cod);
+            fila.prepararReevaluacion();
 
+            String cod = fila.getCodigoBarras();
+            if (cod == null || cod.trim().isEmpty()) {
+                fila.setTipoAccionPreview(FilaCargaStock.ACCION_ERROR);
+                fila.setValidaParaImportar(false);
+                fila.setEstadoValidacion("ERROR: Código de barras vacío");
+                continue;
+            }
+            if (fila.getCantidadASumar() < 0) {
+                fila.setTipoAccionPreview(FilaCargaStock.ACCION_ERROR);
+                fila.setValidaParaImportar(false);
+                fila.setEstadoValidacion("ERROR: Stock negativo (" + fila.getCantidadASumar() + ")");
+                continue;
+            }
+
+            // Resolver precio de venta efectivo (directo de la planilla o calculado desde
+            // compra + % + redondeo)
+            String sufijoCalculoPrecio = "";
+            if (fila.getNuevoPrecioOpcional() > 0) {
+                fila.setPrecioVentaCalculado(MonedaUtil.redondearMoneda(fila.getNuevoPrecioOpcional()).doubleValue());
+                fila.setPrecioCalculadoAutomaticamente(false);
+                fila.setPorcentajeObjetivoCalculado(null);
+            } else if (porcentajeValido && fila.getPrecioCompra() > 0) {
+                BigDecimal costoDec = MonedaUtil.redondearMoneda(fila.getPrecioCompra());
+                BigDecimal bruto = RedondeoComercialUtil.calcularPrecioBruto(costoDec, pctDefectoDec);
+                BigDecimal ventaRedondeada = RedondeoComercialUtil.redondearPrecioComercial(
+                        bruto, costoDec, redondeoActivo);
+                fila.setPrecioVentaCalculado(ventaRedondeada.doubleValue());
+                fila.setPrecioCalculadoAutomaticamente(true);
+                fila.setPorcentajeObjetivoCalculado(pctDefectoDec);
+                sufijoCalculoPrecio = String.format(" [Venta calc. +%s%% -> $ %.2f (%s)]",
+                        pctDefectoDec.stripTrailingZeros().toPlainString(),
+                        Double.valueOf(ventaRedondeada.doubleValue()),
+                        redondeoActivo.getEtiqueta());
+            } else {
+                fila.setPrecioVentaCalculado(0.0);
+                fila.setPrecioCalculadoAutomaticamente(false);
+                fila.setPorcentajeObjetivoCalculado(null);
+            }
+
+            double precioVentaEfectivo = fila.getPrecioVentaEfectivo();
+            boolean repetidoEnArchivo = primeraAparicionPorCodigo.containsKey(cod);
             String avisoRepetido = "";
-            if (primeraAparicionPorCodigo.containsKey(cod)) {
+            if (repetidoEnArchivo) {
                 int filaPrev = primeraAparicionPorCodigo.get(cod).intValue();
                 double precioPrev = precioVistoPorCodigo.getOrDefault(cod, Double.valueOf(0.0)).doubleValue();
-                if (fila.getNuevoPrecioOpcional() > 0 && precioPrev > 0
-                        && Math.abs(fila.getNuevoPrecioOpcional() - precioPrev) > 0.009) {
+                if (modoActivo == ModoImportacionCatalogo.SOLO_NUEVOS) {
+                    avisoRepetido = " [Código duplicado de fila " + filaPrev + "]";
+                } else if (modoActivo == ModoImportacionCatalogo.CREAR_Y_REEMPLAZAR) {
+                    avisoRepetido = " [AVISO: Sobrescribe lo indicado en fila " + filaPrev + "]";
+                } else if (precioVentaEfectivo > 0 && precioPrev > 0
+                        && Math.abs(precioVentaEfectivo - precioPrev) > 0.009) {
                     avisoRepetido = " [AVISO: Código repetido de fila " + filaPrev + " con distinto precio]";
                 } else {
                     avisoRepetido = " [Código repetido de fila " + filaPrev + ": acumula stock]";
@@ -366,23 +606,90 @@ public class ControladorAlmacen {
             } else {
                 primeraAparicionPorCodigo.put(cod, Integer.valueOf(fila.getNumeroFila()));
             }
-            if (fila.getNuevoPrecioOpcional() > 0) {
-                precioVistoPorCodigo.put(cod, Double.valueOf(fila.getNuevoPrecioOpcional()));
+            if (precioVentaEfectivo > 0) {
+                precioVistoPorCodigo.put(cod, Double.valueOf(precioVentaEfectivo));
             }
 
-            if (p != null) {
-                fila.setNombreProducto(p.getNombre());
-                BigDecimal nuevo = p.getStockActualDecimal()
-                        .add(MonedaUtil.redondearPeso(fila.getCantidadASumar()))
-                        .setScale(3, RoundingMode.HALF_UP);
-                fila.setEstadoValidacion("LISTO (Stock actual: " + p.getStockFormateado()
-                        + " -> Nuevo: " + nuevo.toPlainString() + ")" + avisoRepetido);
-            } else {
-                if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
-                        && fila.getNuevoPrecioOpcional() > 0) {
-                    fila.setEstadoValidacion("NUEVO PRODUCTO A CREAR" + avisoRepetido);
+            Producto p = productoDAO.buscarPorCodigoBarras(cod);
+            boolean existeActivo = (p != null && p.isActivo());
+
+            if (existeActivo) {
+                if (fila.getNombreOriginalPlanilla().isEmpty()
+                        || modoActivo != ModoImportacionCatalogo.CREAR_Y_REEMPLAZAR) {
+                    fila.setNombreProducto(p.getNombre());
+                }
+                if (fila.getCategoriaOriginalPlanilla().isEmpty()) {
+                    fila.setCategoria(p.getCategoria());
+                }
+
+                if (modoActivo == ModoImportacionCatalogo.SOLO_NUEVOS) {
+                    fila.setTipoAccionPreview(FilaCargaStock.ACCION_OMITIR);
+                    fila.setValidaParaImportar(false);
+                    fila.setEstadoValidacion("OMITIDO (Ya existe en catálogo: " + p.getNombre() + ")" + avisoRepetido);
+                } else if (modoActivo == ModoImportacionCatalogo.CREAR_Y_REEMPLAZAR) {
+                    BigDecimal stockNuevo = MonedaUtil.redondearPeso(fila.getCantidadASumar())
+                            .setScale(3, RoundingMode.HALF_UP);
+                    fila.setTipoAccionPreview(FilaCargaStock.ACCION_ACTUALIZAR);
+                    fila.setValidaParaImportar(true);
+                    fila.setEstadoValidacion("REEMPLAZAR (Stock: " + p.getStockFormateado()
+                            + " -> " + stockNuevo.toPlainString() + ")" + sufijoCalculoPrecio + avisoRepetido);
                 } else {
-                    fila.setEstadoValidacion("CÓDIGO NO REGISTRADO EN ALMACÉN" + avisoRepetido);
+                    BigDecimal cantSumar = MonedaUtil.redondearPeso(fila.getCantidadASumar());
+                    boolean tieneCambioPrecio = precioVentaEfectivo > 0 || fila.getPrecioCompra() > 0;
+                    if (cantSumar.compareTo(BigDecimal.ZERO) <= 0 && !tieneCambioPrecio) {
+                        fila.setTipoAccionPreview(FilaCargaStock.ACCION_OMITIR);
+                        fila.setValidaParaImportar(false);
+                        fila.setEstadoValidacion("OMITIDO (Sin stock ni precios para actualizar)" + avisoRepetido);
+                    } else {
+                        BigDecimal nuevo = p.getStockActualDecimal()
+                                .add(cantSumar)
+                                .setScale(3, RoundingMode.HALF_UP);
+                        fila.setTipoAccionPreview(FilaCargaStock.ACCION_ACTUALIZAR);
+                        fila.setValidaParaImportar(true);
+                        fila.setEstadoValidacion("LISTO (Stock actual: " + p.getStockFormateado()
+                                + " -> Nuevo: " + nuevo.toPlainString() + ")" + sufijoCalculoPrecio + avisoRepetido);
+                    }
+                }
+            } else {
+                // Producto nuevo (o inactivo dado de baja que se reactivará)
+                if (repetidoEnArchivo && modoActivo == ModoImportacionCatalogo.SOLO_NUEVOS) {
+                    fila.setTipoAccionPreview(FilaCargaStock.ACCION_OMITIR);
+                    fila.setValidaParaImportar(false);
+                    fila.setEstadoValidacion("OMITIDO (Código duplicado en fila "
+                            + primeraAparicionPorCodigo.get(cod) + ")");
+                    continue;
+                }
+
+                boolean tieneNombre = fila.getNombreOriginalPlanilla() != null
+                        && !fila.getNombreOriginalPlanilla().trim().isEmpty();
+                boolean tienePrecioVenta = precioVentaEfectivo > 0;
+                boolean cantidadOkLegacy = fila.isModoCatalogoCompleto() || fila.getCantidadASumar() > 0;
+
+                if (tieneNombre && tienePrecioVenta && cantidadOkLegacy) {
+                    fila.setTipoAccionPreview(FilaCargaStock.ACCION_NUEVO);
+                    fila.setValidaParaImportar(true);
+                    String etiquetaReactivar = (p != null && !p.isActivo()) ? " (Reactivar)" : "";
+                    fila.setEstadoValidacion("NUEVO PRODUCTO A CREAR" + etiquetaReactivar
+                            + sufijoCalculoPrecio + avisoRepetido);
+                } else {
+                    fila.setTipoAccionPreview(FilaCargaStock.ACCION_ERROR);
+                    fila.setValidaParaImportar(false);
+                    if (!tieneNombre && !tienePrecioVenta) {
+                        fila.setEstadoValidacion(
+                                "ERROR: Código no registrado (falta nombre y precio de venta)" + avisoRepetido);
+                    } else if (!tieneNombre) {
+                        fila.setEstadoValidacion("ERROR: Falta nombre del producto para crear el alta" + avisoRepetido);
+                    } else if (!tienePrecioVenta) {
+                        if (fila.getPrecioCompra() > 0) {
+                            fila.setEstadoValidacion(
+                                    "ERROR: Falta precio de venta (active cálculo desde compra o complete precio_venta)"
+                                            + avisoRepetido);
+                        } else {
+                            fila.setEstadoValidacion("ERROR: Falta precio de venta (> $0)" + avisoRepetido);
+                        }
+                    } else {
+                        fila.setEstadoValidacion("CÓDIGO NO REGISTRADO EN ALMACÉN" + avisoRepetido);
+                    }
                 }
             }
         }
@@ -391,15 +698,23 @@ public class ControladorAlmacen {
 
     /**
      * Aplica toda la planilla Excel dentro de una única transacción SQL atómica
-     * (ACID):
-     * si ocurre un fallo a mitad del lote, revierte toda la importación evitando
-     * cargas parciales
-     * o duplicación de stock al reintentar.
+     * (ACID) en modo clásico (crear nuevos y sumar stock a existentes).
      */
     public int aplicarCargaDesdeExcel(List<FilaCargaStock> filas, String nombreArchivo) {
+        return aplicarImportacionCatalogo(filas, nombreArchivo, ModoImportacionCatalogo.CREAR_Y_SUMAR_STOCK);
+    }
+
+    /**
+     * Aplica la importación masiva de catálogo/stock dentro de una única transacción SQL ACID
+     * respetando el {@link ModoImportacionCatalogo} elegido. Si ocurre cualquier fallo SQL a mitad
+     * del lote, revierte toda la operación para evitar cargas parciales.
+     */
+    public int aplicarImportacionCatalogo(List<FilaCargaStock> filas, String nombreArchivo,
+            ModoImportacionCatalogo modo) {
         if (filas == null || filas.isEmpty()) {
             return 0;
         }
+        ModoImportacionCatalogo modoActivo = modo != null ? modo : ModoImportacionCatalogo.CREAR_Y_SUMAR_STOCK;
 
         Connection conn = null;
         List<String> estadosPrevios = new ArrayList<>(filas.size());
@@ -411,62 +726,163 @@ public class ControladorAlmacen {
             conn = ConexionBD.obtenerConexion();
             conn.setAutoCommit(false);
 
-            int actualizados = 0;
+            int procesados = 0;
             for (int i = 0; i < filas.size(); i++) {
                 FilaCargaStock fila = filas.get(i);
-                BigDecimal cantSumar = MonedaUtil.redondearPeso(fila.getCantidadASumar());
-                if (cantSumar.compareTo(BigDecimal.ZERO) <= 0) {
+                if (fila.getCodigoBarras() == null || fila.getCodigoBarras().trim().isEmpty()) {
                     continue;
                 }
+                if (fila.getCantidadASumar() < 0) {
+                    continue;
+                }
+                if (FilaCargaStock.ACCION_ERROR.equals(fila.getTipoAccionPreview())
+                        || FilaCargaStock.ACCION_OMITIR.equals(fila.getTipoAccionPreview())) {
+                    continue;
+                }
+
+                BigDecimal cantPlanilla = MonedaUtil.redondearPeso(fila.getCantidadASumar());
+                double precioVentaEf = fila.getPrecioVentaEfectivo();
+                double precioCompraEf = fila.getPrecioCompra();
 
                 Producto existente = productoDAO.buscarPorCodigoBarrasEnConexion(conn, fila.getCodigoBarras());
                 String obs = "Importado desde " + nombreArchivo + " (Fila " + fila.getNumeroFila() + ")";
 
-                if (existente != null) {
-                    if (fila.getNuevoPrecioOpcional() > 0) {
-                        existente.setPrecioUnitarioDecimal(MonedaUtil.redondearMoneda(fila.getNuevoPrecioOpcional()));
-                        productoDAO.actualizarProductoEnConexion(conn, existente);
+                if (existente != null && existente.isActivo()) {
+                    if (modoActivo == ModoImportacionCatalogo.SOLO_NUEVOS) {
+                        fila.setEstadoValidacion("OMITIDO (Ya existía)");
+                        continue;
                     }
-                    boolean ok = productoDAO.sumarStockEnConexion(
-                            conn,
-                            existente.getCodigoBarras(),
-                            cantSumar,
-                            "PLANILLA_EXCEL",
-                            obs);
-                    if (!ok) {
-                        throw new SQLException("No se pudo sumar stock en fila " + fila.getNumeroFila());
+
+                    if (modoActivo == ModoImportacionCatalogo.CREAR_Y_REEMPLAZAR) {
+                        BigDecimal stockAnterior = existente.getStockActualDecimal();
+                        if (fila.getNombreOriginalPlanilla() != null && !fila.getNombreOriginalPlanilla().isEmpty()) {
+                            existente.setNombre(fila.getNombreOriginalPlanilla());
+                        }
+                        if (fila.getCategoriaOriginalPlanilla() != null && !fila.getCategoriaOriginalPlanilla().isEmpty()) {
+                            existente.setCategoria(fila.getCategoriaOriginalPlanilla());
+                        }
+                        if (precioCompraEf > 0) {
+                            existente.setPrecioCostoDecimal(MonedaUtil.redondearMoneda(precioCompraEf));
+                        }
+                        if (precioVentaEf > 0) {
+                            existente.setPrecioUnitarioDecimal(MonedaUtil.redondearMoneda(precioVentaEf));
+                            existente.setPorcentajeGananciaObjetivoDecimal(fila.getPorcentajeObjetivoCalculado());
+                        }
+                        if (fila.isModoCatalogoCompleto()) {
+                            existente.setStockMinimoDecimal(MonedaUtil.redondearPeso(fila.getStockMinimo()));
+                        }
+                        if (fila.getEsPesableExplicito() != null) {
+                            existente.setEsPesable(fila.getEsPesableExplicito().booleanValue());
+                        }
+                        existente.setStockActualDecimal(cantPlanilla);
+
+                        if (!productoDAO.actualizarProductoEnConexion(conn, existente)) {
+                            throw new SQLException("No se pudo reemplazar producto en fila " + fila.getNumeroFila());
+                        }
+                        BigDecimal diffStock = cantPlanilla.subtract(stockAnterior);
+                        if (diffStock.compareTo(BigDecimal.ZERO) != 0) {
+                            productoDAO.registrarMovimientoStockEnConexion(
+                                    conn, existente.getCodigoBarras(), diffStock, "IMPORTACION_REEMPLAZO", obs);
+                        }
+                        fila.setEstadoValidacion("REEMPLAZADO (Stock: " + cantPlanilla.stripTrailingZeros().toPlainString() + ")");
+                        procesados++;
+                    } else {
+                        // CREAR_Y_SUMAR_STOCK
+                        boolean actualizadoDatos = false;
+                        if (precioCompraEf > 0) {
+                            existente.setPrecioCostoDecimal(MonedaUtil.redondearMoneda(precioCompraEf));
+                            actualizadoDatos = true;
+                        }
+                        if (precioVentaEf > 0) {
+                            existente.setPrecioUnitarioDecimal(MonedaUtil.redondearMoneda(precioVentaEf));
+                            if (fila.getPorcentajeObjetivoCalculado() != null) {
+                                existente.setPorcentajeGananciaObjetivoDecimal(fila.getPorcentajeObjetivoCalculado());
+                            } else if (precioCompraEf > 0) {
+                                existente.setPorcentajeGananciaObjetivoDecimal(null);
+                            }
+                            actualizadoDatos = true;
+                        }
+                        if (actualizadoDatos) {
+                            if (!productoDAO.actualizarProductoEnConexion(conn, existente)) {
+                                throw new SQLException("No se pudo actualizar precios en fila " + fila.getNumeroFila());
+                            }
+                        }
+
+                        if (cantPlanilla.compareTo(BigDecimal.ZERO) > 0) {
+                            boolean ok = productoDAO.sumarStockEnConexion(
+                                    conn,
+                                    existente.getCodigoBarras(),
+                                    cantPlanilla,
+                                    "PLANILLA_EXCEL",
+                                    obs);
+                            if (!ok) {
+                                throw new SQLException("No se pudo sumar stock en fila " + fila.getNumeroFila());
+                            }
+                            fila.setEstadoValidacion("CARGADO (+ " + cantPlanilla.stripTrailingZeros().toPlainString() + ")");
+                            procesados++;
+                        } else if (actualizadoDatos) {
+                            fila.setEstadoValidacion("PRECIOS ACTUALIZADOS");
+                            procesados++;
+                        }
                     }
-                    fila.setEstadoValidacion("CARGADO (+ " + cantSumar.stripTrailingZeros().toPlainString() + ")");
-                    actualizados++;
-                } else if (fila.getNombreProducto() != null && !fila.getNombreProducto().isEmpty()
-                        && fila.getNuevoPrecioOpcional() > 0) {
-                    String cat = (fila.getCategoria() != null && !fila.getCategoria().isEmpty())
-                            ? fila.getCategoria()
+                } else {
+                    // Producto nuevo o inactivo (reactivar)
+                    String nombreAlta = fila.getNombreOriginalPlanilla();
+                    boolean cantidadOk = fila.isModoCatalogoCompleto() || cantPlanilla.compareTo(BigDecimal.ZERO) > 0;
+                    if (nombreAlta == null || nombreAlta.isEmpty() || precioVentaEf <= 0 || !cantidadOk) {
+                        continue;
+                    }
+                    String cat = (fila.getCategoriaOriginalPlanilla() != null
+                            && !fila.getCategoriaOriginalPlanilla().isEmpty())
+                            ? fila.getCategoriaOriginalPlanilla()
                             : "Almacén";
+                    boolean esPesable = fila.getEsPesableExplicito() != null
+                            ? fila.getEsPesableExplicito().booleanValue()
+                            : Producto.inferirPesablePorCategoria(cat);
+                    BigDecimal costoNuevo = precioCompraEf > 0
+                            ? MonedaUtil.redondearMoneda(precioCompraEf)
+                            : MonedaUtil.CERO_MONEDA;
+                    BigDecimal ventaNueva = MonedaUtil.redondearMoneda(precioVentaEf);
+                    BigDecimal stockMinNuevo = MonedaUtil.redondearPeso(fila.getStockMinimo());
+
                     Producto nuevo = new Producto(
                             fila.getCodigoBarras(),
-                            fila.getNombreProducto(),
+                            nombreAlta,
                             cat,
-                            MonedaUtil.redondearMoneda(fila.getNuevoPrecioOpcional()),
+                            ventaNueva,
+                            costoNuevo,
+                            fila.getPorcentajeObjetivoCalculado(),
                             MonedaUtil.CERO_PESO,
-                            new BigDecimal("5.0000"),
-                            Producto.inferirPesablePorCategoria(cat),
+                            stockMinNuevo,
+                            esPesable,
                             true);
-                    if (!productoDAO.insertarProductoEnConexion(conn, nuevo)
-                            || !productoDAO.sumarStockEnConexion(conn, nuevo.getCodigoBarras(), cantSumar,
-                                    "PLANILLA_EXCEL", obs)) {
-                        throw new SQLException(
-                                "No se pudo crear y cargar producto nuevo en fila " + fila.getNumeroFila());
+
+                    boolean guardado;
+                    if (existente != null && !existente.isActivo()) {
+                        guardado = productoDAO.actualizarProductoEnConexion(conn, nuevo);
+                    } else {
+                        guardado = productoDAO.insertarProductoEnConexion(conn, nuevo);
                     }
-                    fila.setEstadoValidacion(
-                            "CREADO Y CARGADO (" + cantSumar.stripTrailingZeros().toPlainString() + ")");
-                    actualizados++;
+                    if (!guardado) {
+                        throw new SQLException("No se pudo crear producto nuevo en fila " + fila.getNumeroFila());
+                    }
+
+                    if (cantPlanilla.compareTo(BigDecimal.ZERO) > 0) {
+                        String origenStock = fila.isModoCatalogoCompleto() ? "IMPORTACION_CATALOGO" : "PLANILLA_EXCEL";
+                        if (!productoDAO.sumarStockEnConexion(conn, nuevo.getCodigoBarras(), cantPlanilla, origenStock, obs)) {
+                            throw new SQLException("No se pudo cargar stock inicial en fila " + fila.getNumeroFila());
+                        }
+                        fila.setEstadoValidacion("CREADO Y CARGADO (" + cantPlanilla.stripTrailingZeros().toPlainString() + ")");
+                    } else {
+                        fila.setEstadoValidacion("CREADO (Stock inicial: 0)");
+                    }
+                    procesados++;
                 }
             }
 
             conn.commit();
             conn.setAutoCommit(true);
-            return actualizados;
+            return procesados;
         } catch (SQLException ex) {
             LOGGER.error("Error transaccional al importar planilla Excel '{}' (ejecutando Rollback)", nombreArchivo,
                     ex);
@@ -574,6 +990,7 @@ public class ControladorAlmacen {
                 precioKg,
                 kilosInferidos,
                 gramosInferidos);
+        renglonPesable.setCostoUnitarioHistoricoDecimal(prod.getPrecioCostoDecimal());
         items.add(renglonPesable);
         ventaEnCurso.recalcularTotales();
 
@@ -626,6 +1043,7 @@ public class ControladorAlmacen {
         DetalleVenta renglonActual;
         if (detalleExistente != null) {
             detalleExistente.setCategoria(prod.getCategoria());
+            detalleExistente.setCostoUnitarioHistoricoDecimal(prod.getPrecioCostoDecimal());
             detalleExistente.setCantidad(cantidadTotalSolicitada);
             renglonActual = detalleExistente;
         } else {
@@ -635,6 +1053,7 @@ public class ControladorAlmacen {
                     prod.getCategoria(),
                     cantidad,
                     prod.getPrecioUnitarioDecimal());
+            nuevoRenglon.setCostoUnitarioHistoricoDecimal(prod.getPrecioCostoDecimal());
             items.add(nuevoRenglon);
             renglonActual = nuevoRenglon;
         }
@@ -699,6 +1118,9 @@ public class ControladorAlmacen {
             d.setKilosVendidosDecimal(nuevosKilos);
             d.setGramosVendidos(nuevosGramos);
             d.setSubtotalDecimal(nuevoMonto);
+            if (prod != null) {
+                d.setCostoUnitarioHistoricoDecimal(prod.getPrecioCostoDecimal());
+            }
             d.setNombreProducto(String.format("%s (%.3f Kg / %d gr)",
                     nombreBase, nuevosKilos.doubleValue(), Integer.valueOf(nuevosGramos)));
             ventaEnCurso.recalcularTotales();
@@ -806,7 +1228,7 @@ public class ControladorAlmacen {
      * automáticamente el usuario en sesión y el turno de caja abierto si existe.
      */
     public Venta confirmarYFinalizarVenta(String metodoPago, Integer idClienteFiado,
-                                          List<PagoVenta> pagosMixtos, BigDecimal montoRecibidoEfectivo) {
+            List<PagoVenta> pagosMixtos, BigDecimal montoRecibidoEfectivo) {
         if (ventaEnCurso.getDetalles().isEmpty()) {
             return null;
         }
@@ -1078,6 +1500,18 @@ public class ControladorAlmacen {
         return metricaDAO.obtenerMontoTotalMensual(LocalDate.now());
     }
 
+    public double obtenerGananciaDiariaHoy() {
+        return metricaDAO.obtenerGananciaNetaDiaria(LocalDate.now());
+    }
+
+    public double obtenerGananciaSemanalActual() {
+        return metricaDAO.obtenerGananciaNetaSemanal(LocalDate.now());
+    }
+
+    public double obtenerGananciaMensualActual() {
+        return metricaDAO.obtenerGananciaNetaMensual(LocalDate.now());
+    }
+
     public double obtenerTotalFiadoPendiente() {
         return metricaDAO.obtenerTotalCuentasPorCobrarFiado();
     }
@@ -1089,6 +1523,11 @@ public class ControladorAlmacen {
     public List<ResumenProductoVenta> obtenerProductosMasVendidosEnPeriodo(LocalDate fechaInicio,
             LocalDate fechaFinInclusiva, int limite) {
         return metricaDAO.obtenerProductosMasVendidosEnPeriodo(fechaInicio, fechaFinInclusiva, limite);
+    }
+
+    public List<ResumenProductoVenta> obtenerProductosMasRentablesEnPeriodo(LocalDate fechaInicio,
+            LocalDate fechaFinInclusiva, int limite) {
+        return metricaDAO.obtenerProductosMasRentablesEnPeriodo(fechaInicio, fechaFinInclusiva, limite);
     }
 
     public List<ResumenProductoVenta> obtenerProductosMenosVendidosEnPeriodo(LocalDate fechaInicio,

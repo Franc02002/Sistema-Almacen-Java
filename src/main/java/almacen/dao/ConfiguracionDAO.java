@@ -2,6 +2,7 @@ package almacen.dao;
 
 import almacen.conexion.ConexionBD;
 import almacen.modelo.ConfiguracionNegocio;
+import almacen.modelo.ModoRedondeoPrecio;
 import almacen.modelo.PromocionCategoria;
 import almacen.util.ConfiguracionEnv;
 import almacen.util.GestorPromociones;
@@ -80,6 +81,9 @@ public class ConfiguracionDAO {
         if (valores.containsKey("requerir_caja_abierta")) {
             cfg.setRequerirCajaAbierta("true".equalsIgnoreCase(valores.get("requerir_caja_abierta")));
         }
+        if (valores.containsKey("modo_redondeo_precio")) {
+            cfg.setModoRedondeoDefecto(ModoRedondeoPrecio.desdeTexto(valores.get("modo_redondeo_precio")));
+        }
         if (valores.containsKey("ruta_backup_externo")) {
             cfg.setRutaBackupExterno(valores.get("ruta_backup_externo"));
         }
@@ -115,6 +119,7 @@ public class ConfiguracionDAO {
         pares.put("ancho_ticket_mm", String.valueOf(cfg.getAnchoTicketMm()));
         pares.put("tema_ui", cfg.getTemaUi());
         pares.put("requerir_caja_abierta", String.valueOf(cfg.isRequerirCajaAbierta()));
+        pares.put("modo_redondeo_precio", cfg.getModoRedondeoDefecto().name());
         pares.put("ruta_backup_externo", cfg.getRutaBackupExterno());
         pares.put("mp_access_token", cfg.getMpAccessToken());
         pares.put("mp_user_id", cfg.getMpUserId());

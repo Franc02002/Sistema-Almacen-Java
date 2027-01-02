@@ -1,8 +1,8 @@
 package almacen.modelo;
 
 /**
- * Representa el resumen estadístico de rotación de un producto para el reporte
- * de "Productos Menos Vendidos" en el módulo de métricas de negocio.
+ * Representa el resumen estadístico de rotación y rentabilidad de un producto
+ * para los reportes de métricas de negocio.
  */
 public class ResumenProductoVenta {
 
@@ -13,10 +13,20 @@ public class ResumenProductoVenta {
     private double stockActual;
     private int unidadesVendidas;
     private double montoTotalGenerado;
+    private double costoTotalGenerado;
+    private double gananciaNetaGenerada;
 
     public ResumenProductoVenta(String codigoBarras, String nombre, String categoria,
                                 double precioUnitario, double stockActual,
                                 int unidadesVendidas, double montoTotalGenerado) {
+        this(codigoBarras, nombre, categoria, precioUnitario, stockActual,
+                unidadesVendidas, montoTotalGenerado, 0.0, montoTotalGenerado);
+    }
+
+    public ResumenProductoVenta(String codigoBarras, String nombre, String categoria,
+                                double precioUnitario, double stockActual,
+                                int unidadesVendidas, double montoTotalGenerado,
+                                double costoTotalGenerado, double gananciaNetaGenerada) {
         this.codigoBarras = codigoBarras;
         this.nombre = nombre;
         this.categoria = categoria;
@@ -24,6 +34,8 @@ public class ResumenProductoVenta {
         this.stockActual = stockActual;
         this.unidadesVendidas = unidadesVendidas;
         this.montoTotalGenerado = montoTotalGenerado;
+        this.costoTotalGenerado = costoTotalGenerado;
+        this.gananciaNetaGenerada = gananciaNetaGenerada;
     }
 
     public String getCodigoBarras() {
@@ -52,5 +64,13 @@ public class ResumenProductoVenta {
 
     public double getMontoTotalGenerado() {
         return montoTotalGenerado;
+    }
+
+    public double getCostoTotalGenerado() {
+        return costoTotalGenerado;
+    }
+
+    public double getGananciaNetaGenerada() {
+        return gananciaNetaGenerada;
     }
 }

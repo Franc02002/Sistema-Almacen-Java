@@ -13,15 +13,23 @@ public class ResumenMetricaDia {
     private int cantidadTickets;
     private int unidadesVendidas;
     private double montoTotal;
+    private double gananciaNeta;
 
     public ResumenMetricaDia(int numeroDiaSemana, String nombreDia, LocalDate fecha,
                              int cantidadTickets, int unidadesVendidas, double montoTotal) {
+        this(numeroDiaSemana, nombreDia, fecha, cantidadTickets, unidadesVendidas, montoTotal, 0.0);
+    }
+
+    public ResumenMetricaDia(int numeroDiaSemana, String nombreDia, LocalDate fecha,
+                             int cantidadTickets, int unidadesVendidas, double montoTotal,
+                             double gananciaNeta) {
         this.numeroDiaSemana = numeroDiaSemana;
         this.nombreDia = nombreDia;
         this.fecha = fecha;
         this.cantidadTickets = cantidadTickets;
         this.unidadesVendidas = unidadesVendidas;
         this.montoTotal = montoTotal;
+        this.gananciaNeta = gananciaNeta;
     }
 
     public int getNumeroDiaSemana() {
@@ -70,5 +78,13 @@ public class ResumenMetricaDia {
 
     public void setMontoTotal(double montoTotal) {
         this.montoTotal = montoTotal;
+    }
+
+    public double getGananciaNeta() {
+        return gananciaNeta;
+    }
+
+    public void setGananciaNeta(double gananciaNeta) {
+        this.gananciaNeta = gananciaNeta;
     }
 }

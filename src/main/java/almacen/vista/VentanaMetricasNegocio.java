@@ -36,18 +36,24 @@ public class VentanaMetricasNegocio extends JPanel {
     private final VentanaMenuPrincipal navegador;
 
     private JLabel lblMontoDiario;
+    private JLabel lblGananciaDiaria;
     private JLabel lblPeriodoDiario;
     private JLabel lblMontoSemanal;
+    private JLabel lblGananciaSemanal;
     private JLabel lblPeriodoSemanal;
     private JLabel lblMontoMensual;
+    private JLabel lblGananciaMensual;
     private JLabel lblPeriodoMensual;
     private JLabel lblMontoFiadoPendiente;
+    private JLabel lblGananciaFiadoNota;
     private JLabel lblPeriodoFiado;
 
     private JComboBox<String> cmbPeriodoRanking;
     private JLabel lblDetallePeriodoRanking;
     private JTable tablaMasVendidos;
     private DefaultTableModel modeloMasVendidos;
+    private JTable tablaMasRentables;
+    private DefaultTableModel modeloMasRentables;
     private JTable tablaMenosVendidos;
     private DefaultTableModel modeloMenosVendidos;
 
@@ -103,25 +109,29 @@ public class VentanaMetricasNegocio extends JPanel {
         panelTarjetas.setBackground(EstiloUI.COLOR_FONDO_VENTANA);
 
         lblMontoDiario = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblGananciaDiaria = new JLabel("Ganancia real: $ 0.00", SwingConstants.CENTER);
         lblPeriodoDiario = new JLabel("—", SwingConstants.CENTER);
 
         lblMontoSemanal = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblGananciaSemanal = new JLabel("Ganancia real: $ 0.00", SwingConstants.CENTER);
         lblPeriodoSemanal = new JLabel("—", SwingConstants.CENTER);
 
         lblMontoMensual = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblGananciaMensual = new JLabel("Ganancia real: $ 0.00", SwingConstants.CENTER);
         lblPeriodoMensual = new JLabel("—", SwingConstants.CENTER);
 
         lblMontoFiadoPendiente = new JLabel("$ 0.00", SwingConstants.CENTER);
+        lblGananciaFiadoNota = new JLabel("Cuentas corrientes activas", SwingConstants.CENTER);
         lblPeriodoFiado = new JLabel("—", SwingConstants.CENTER);
 
         panelTarjetas.add(crearTarjetaKPI(
-                "RECAUDACIÓN DIARIA (HOY)", lblMontoDiario, lblPeriodoDiario, new Color(25, 118, 210)));
+                "RECAUDACIÓN DIARIA (HOY)", lblMontoDiario, lblGananciaDiaria, lblPeriodoDiario, new Color(25, 118, 210)));
         panelTarjetas.add(crearTarjetaKPI(
-                "SEMANAL (LUN–DOM)", lblMontoSemanal, lblPeriodoSemanal, new Color(46, 125, 50)));
+                "SEMANAL (LUN–DOM)", lblMontoSemanal, lblGananciaSemanal, lblPeriodoSemanal, new Color(46, 125, 50)));
         panelTarjetas.add(crearTarjetaKPI(
-                "MENSUAL (MES ACTUAL)", lblMontoMensual, lblPeriodoMensual, new Color(106, 27, 154)));
+                "MENSUAL (MES ACTUAL)", lblMontoMensual, lblGananciaMensual, lblPeriodoMensual, new Color(106, 27, 154)));
         panelTarjetas.add(crearTarjetaKPI(
-                "FIADO PENDIENTE", lblMontoFiadoPendiente, lblPeriodoFiado, new Color(198, 40, 40)));
+                "FIADO PENDIENTE", lblMontoFiadoPendiente, lblGananciaFiadoNota, lblPeriodoFiado, new Color(198, 40, 40)));
 
         panelPrincipal.add(panelTarjetas, BorderLayout.NORTH);
 
@@ -172,7 +182,7 @@ public class VentanaMetricasNegocio extends JPanel {
         tabsRanking.setFont(new Font("SansSerif", Font.BOLD, 13));
 
         String[] colsMas = new String[] {
-            "#", "Producto", "Rubro", "Ventas", "Total ($)"
+            "#", "Producto", "Rubro", "Ventas", "Total ($)", "Ganancia ($)"
         };
         modeloMasVendidos = new DefaultTableModel(colsMas, 0) {
             @Override
@@ -182,8 +192,22 @@ public class VentanaMetricasNegocio extends JPanel {
         };
         tablaMasVendidos = EstiloUI.crearTabla(modeloMasVendidos);
         EstiloUI.configurarTabla(tablaMasVendidos);
-        tablaMasVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
-        tablaMasVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
+        tablaMasVendidos.getColumnModel().getColumn(0).setMaxWidth(40);
+        tablaMasVendidos.getColumnModel().getColumn(1).setPreferredWidth(180);
+
+        String[] colsRent = new String[] {
+            "#", "Producto", "Rubro", "Ventas", "Facturado ($)", "Ganancia ($)"
+        };
+        modeloMasRentables = new DefaultTableModel(colsRent, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+        tablaMasRentables = EstiloUI.crearTabla(modeloMasRentables);
+        EstiloUI.configurarTabla(tablaMasRentables);
+        tablaMasRentables.getColumnModel().getColumn(0).setMaxWidth(40);
+        tablaMasRentables.getColumnModel().getColumn(1).setPreferredWidth(180);
 
         String[] colsMenos = new String[] {
             "#", "Producto", "Stock Actual", "Ventas", "Total ($)"
@@ -199,8 +223,9 @@ public class VentanaMetricasNegocio extends JPanel {
         tablaMenosVendidos.getColumnModel().getColumn(0).setMaxWidth(42);
         tablaMenosVendidos.getColumnModel().getColumn(1).setPreferredWidth(210);
 
-        tabsRanking.addTab("Más Vendidos (Top)", new JScrollPane(tablaMasVendidos));
-        tabsRanking.addTab("Menos Vendidos (Baja Rotación)", new JScrollPane(tablaMenosVendidos));
+        tabsRanking.addTab("Más Vendidos", new JScrollPane(tablaMasVendidos));
+        tabsRanking.addTab("Más Rentables ($)", new JScrollPane(tablaMasRentables));
+        tabsRanking.addTab("Menos Vendidos", new JScrollPane(tablaMenosVendidos));
         panelIzq.add(tabsRanking, BorderLayout.CENTER);
 
         // ================= PANEL DERECHO: ANÁLISIS SEMANAL CON RANGO EXACTO =================
@@ -238,7 +263,7 @@ public class VentanaMetricasNegocio extends JPanel {
         panelDer.add(panelCabeceraSemana, BorderLayout.NORTH);
 
         String[] colsSem = new String[] {
-            "Día", "Fecha", "Tickets", "Ítems", "Recaudado ($)"
+            "Día", "Fecha", "Tickets", "Recaudado ($)", "Ganancia ($)"
         };
         modeloSemana = new DefaultTableModel(colsSem, 0) {
             @Override
@@ -299,7 +324,8 @@ public class VentanaMetricasNegocio extends JPanel {
         cargarTodasLasMetricas();
     }
 
-    private JPanel crearTarjetaKPI(String titulo, JLabel lblValor, JLabel lblSubPeriodo, Color colorBorde) {
+    private JPanel crearTarjetaKPI(String titulo, JLabel lblValor, JLabel lblGanancia,
+                                   JLabel lblSubPeriodo, Color colorBorde) {
         JPanel card = new JPanel(new BorderLayout(2, 2));
         card.setBackground(Color.WHITE);
         card.setBorder(BorderFactory.createCompoundBorder(
@@ -310,16 +336,33 @@ public class VentanaMetricasNegocio extends JPanel {
         lblTit.setFont(new Font("SansSerif", Font.BOLD, 12));
         lblTit.setForeground(colorBorde);
 
-        lblValor.setFont(new Font("SansSerif", Font.BOLD, 22));
+        lblValor.setFont(new Font("SansSerif", Font.BOLD, 21));
         lblValor.setForeground(Color.DARK_GRAY);
+
+        lblGanancia.setFont(new Font("SansSerif", Font.BOLD, 12));
+        lblGanancia.setForeground(EstiloUI.colorTextoExito());
 
         lblSubPeriodo.setFont(new Font("SansSerif", Font.PLAIN, 11));
         lblSubPeriodo.setForeground(new Color(80, 90, 105));
 
+        JPanel centroKpi = new JPanel(new GridLayout(2, 1, 0, 1));
+        centroKpi.setOpaque(false);
+        centroKpi.add(lblValor);
+        centroKpi.add(lblGanancia);
+
         card.add(lblTit, BorderLayout.NORTH);
-        card.add(lblValor, BorderLayout.CENTER);
+        card.add(centroKpi, BorderLayout.CENTER);
         card.add(lblSubPeriodo, BorderLayout.SOUTH);
         return card;
+    }
+
+    private String formatearGananciaYMargen(double facturado, double ganancia) {
+        if (facturado <= 0.0) {
+            return String.format("Ganancia real: $ %.2f", Double.valueOf(ganancia));
+        }
+        double pctSobreVenta = (ganancia / facturado) * 100.0;
+        return String.format("Ganancia real: $ %.2f (%.1f%%)",
+                Double.valueOf(ganancia), Double.valueOf(pctSobreVenta));
     }
 
     private void cargarTodasLasMetricas() {
@@ -331,18 +374,31 @@ public class VentanaMetricasNegocio extends JPanel {
             LocalDate primerDiaMes = LocalDate.of(hoy.getYear(), hoy.getMonthValue(), 1);
             LocalDate ultimoDiaMes = primerDiaMes.plusMonths(1).minusDays(1);
 
-            lblMontoDiario.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoDiarioHoy())));
+            double montoDiario = controlador.obtenerMontoDiarioHoy();
+            double ganDiaria = controlador.obtenerGananciaDiariaHoy();
+            lblMontoDiario.setText(String.format("$ %.2f", Double.valueOf(montoDiario)));
+            lblGananciaDiaria.setText(formatearGananciaYMargen(montoDiario, ganDiaria));
+            lblGananciaDiaria.setForeground(EstiloUI.colorTextoExito());
             lblPeriodoDiario.setText(hoy.format(FMT_FECHA) + " 00:00 → 23:59 hs");
 
-            lblMontoSemanal.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoSemanalActual())));
+            double montoSemanal = controlador.obtenerMontoSemanalActual();
+            double ganSemanal = controlador.obtenerGananciaSemanalActual();
+            lblMontoSemanal.setText(String.format("$ %.2f", Double.valueOf(montoSemanal)));
+            lblGananciaSemanal.setText(formatearGananciaYMargen(montoSemanal, ganSemanal));
+            lblGananciaSemanal.setForeground(EstiloUI.colorTextoExito());
             lblPeriodoSemanal.setText("Lun " + lunesActual.format(FMT_FECHA)
                     + " → Dom " + domingoActual.format(FMT_FECHA));
 
-            lblMontoMensual.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerMontoMensualActual())));
+            double montoMensual = controlador.obtenerMontoMensualActual();
+            double ganMensual = controlador.obtenerGananciaMensualActual();
+            lblMontoMensual.setText(String.format("$ %.2f", Double.valueOf(montoMensual)));
+            lblGananciaMensual.setText(formatearGananciaYMargen(montoMensual, ganMensual));
+            lblGananciaMensual.setForeground(EstiloUI.colorTextoExito());
             lblPeriodoMensual.setText(primerDiaMes.format(FMT_FECHA)
                     + " 00:00 → " + ultimoDiaMes.format(FMT_FECHA) + " 23:59");
 
             lblMontoFiadoPendiente.setText(String.format("$ %.2f", Double.valueOf(controlador.obtenerTotalFiadoPendiente())));
+            lblGananciaFiadoNota.setForeground(EstiloUI.colorTextoSecundario());
             lblPeriodoFiado.setText("Al " + LocalDateTime.now().format(FMT_FECHA_HORA) + " hs");
 
             listaLunesSemanas = controlador.obtenerSemanasDisponiblesParaAnalisis();
@@ -402,7 +458,22 @@ public class VentanaMetricasNegocio extends JPanel {
                 r.getNombre(),
                 r.getCategoria(),
                 Integer.valueOf(r.getUnidadesVendidas()),
-                String.format("$ %.2f", Double.valueOf(r.getMontoTotalGenerado()))
+                String.format("$ %.2f", Double.valueOf(r.getMontoTotalGenerado())),
+                String.format("$ %.2f", Double.valueOf(r.getGananciaNetaGenerada()))
+            });
+        }
+
+        modeloMasRentables.setRowCount(0);
+        List<ResumenProductoVenta> masRentables = controlador.obtenerProductosMasRentablesEnPeriodo(inicio, fin, 30);
+        for (int i = 0; i < masRentables.size(); i++) {
+            ResumenProductoVenta r = masRentables.get(i);
+            modeloMasRentables.addRow(new Object[] {
+                Integer.valueOf(i + 1),
+                r.getNombre(),
+                r.getCategoria(),
+                Integer.valueOf(r.getUnidadesVendidas()),
+                String.format("$ %.2f", Double.valueOf(r.getMontoTotalGenerado())),
+                String.format("$ %.2f", Double.valueOf(r.getGananciaNetaGenerada()))
             });
         }
 
@@ -439,8 +510,8 @@ public class VentanaMetricasNegocio extends JPanel {
                 d.getNombreDia(),
                 d.getFecha().format(FMT_FECHA),
                 Integer.valueOf(d.getCantidadTickets()),
-                Integer.valueOf(d.getUnidadesVendidas()),
-                String.format("$ %.2f", Double.valueOf(d.getMontoTotal()))
+                String.format("$ %.2f", Double.valueOf(d.getMontoTotal())),
+                String.format("$ %.2f", Double.valueOf(d.getGananciaNeta()))
             });
         }
 

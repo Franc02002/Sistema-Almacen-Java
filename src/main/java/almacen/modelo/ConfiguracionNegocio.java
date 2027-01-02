@@ -21,6 +21,7 @@ public class ConfiguracionNegocio {
     private int anchoTicketMm;
     private String temaUi;
     private boolean requerirCajaAbierta;
+    private ModoRedondeoPrecio modoRedondeoDefecto;
     private String rutaBackupExterno;
     private String mpAccessToken;
     private String mpUserId;
@@ -38,6 +39,7 @@ public class ConfiguracionNegocio {
         this.anchoTicketMm = 80;
         this.temaUi = TEMA_CLARO;
         this.requerirCajaAbierta = false;
+        this.modoRedondeoDefecto = ModoRedondeoPrecio.MAS_CERCANO;
         this.rutaBackupExterno = "";
         this.mpAccessToken = ConfiguracionEnv.getAccessToken();
         this.mpUserId = ConfiguracionEnv.getUserId();
@@ -125,6 +127,14 @@ public class ConfiguracionNegocio {
 
     public void setRequerirCajaAbierta(boolean requerirCajaAbierta) {
         this.requerirCajaAbierta = requerirCajaAbierta;
+    }
+
+    public ModoRedondeoPrecio getModoRedondeoDefecto() {
+        return modoRedondeoDefecto != null ? modoRedondeoDefecto : ModoRedondeoPrecio.MAS_CERCANO;
+    }
+
+    public void setModoRedondeoDefecto(ModoRedondeoPrecio modoRedondeoDefecto) {
+        this.modoRedondeoDefecto = modoRedondeoDefecto != null ? modoRedondeoDefecto : ModoRedondeoPrecio.MAS_CERCANO;
     }
 
     public String getRutaBackupExterno() {

@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS PRODUCTO (
     nombre VARCHAR(120) NOT NULL,
     categoria VARCHAR(60) NOT NULL,
     precio_unitario DECIMAL(12, 2) NOT NULL,
+    precio_costo DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    porcentaje_ganancia_objetivo DECIMAL(8, 2) NULL,
     stock_actual DECIMAL(12, 4) NOT NULL,
     stock_minimo DECIMAL(12, 4) DEFAULT 5.0000 NOT NULL,
     es_pesable BOOLEAN DEFAULT FALSE NOT NULL,
@@ -60,6 +62,8 @@ CREATE TABLE IF NOT EXISTS DETALLE_VENTA (
     peso_kilos DECIMAL(12, 4) DEFAULT 0.0000 NOT NULL,
     gramos_vendidos INTEGER DEFAULT 0 NOT NULL,
     precio_unitario_historico DECIMAL(12, 2) NOT NULL,
+    costo_unitario_historico DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    costo_total DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
     subtotal DECIMAL(12, 2) NOT NULL,
     CONSTRAINT fk_det_venta FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE,
     CONSTRAINT fk_det_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras)

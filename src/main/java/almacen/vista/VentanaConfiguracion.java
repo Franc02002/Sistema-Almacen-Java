@@ -3,6 +3,7 @@ package almacen.vista;
 import almacen.conexion.ConexionBD;
 import almacen.controlador.ControladorAlmacen;
 import almacen.modelo.ConfiguracionNegocio;
+import almacen.modelo.ModoRedondeoPrecio;
 import almacen.modelo.PromocionCategoria;
 import almacen.util.MonedaUtil;
 import java.awt.BorderLayout;
@@ -56,6 +57,7 @@ public class VentanaConfiguracion extends JPanel {
     private JTextField txtContactoSoporte;
     private JComboBox<String> cmbAnchoTicket;
     private JComboBox<String> cmbTemaUi;
+    private JComboBox<ModoRedondeoPrecio> cmbModoRedondeo;
     private JCheckBox chkRequerirCajaAbierta;
 
     // Tab 2: Promociones
@@ -134,6 +136,8 @@ public class VentanaConfiguracion extends JPanel {
         cmbAnchoTicket.setFont(EstiloUI.FUENTE_CAMPO);
         cmbTemaUi = new JComboBox<>(new String[] { ConfiguracionNegocio.TEMA_CLARO, ConfiguracionNegocio.TEMA_OSCURO });
         cmbTemaUi.setFont(EstiloUI.FUENTE_CAMPO);
+        cmbModoRedondeo = new JComboBox<>(ModoRedondeoPrecio.values());
+        cmbModoRedondeo.setFont(EstiloUI.FUENTE_CAMPO);
         chkRequerirCajaAbierta = new JCheckBox("Avisar / exigir apertura de caja antes de registrar ventas");
         chkRequerirCajaAbierta.setOpaque(false);
         chkRequerirCajaAbierta.setFont(EstiloUI.FUENTE_ETIQUETA);
@@ -147,6 +151,7 @@ public class VentanaConfiguracion extends JPanel {
         agregarFila(p, fila++, "Texto de soporte (pie menú):", txtContactoSoporte);
         agregarFila(p, fila++, "Ancho de impresora térmica:", cmbAnchoTicket);
         agregarFila(p, fila++, "Tema visual (FlatLaf):", cmbTemaUi);
+        agregarFila(p, fila++, "Redondeo comercial por defecto:", cmbModoRedondeo);
 
         GridBagConstraints gbcChk = new GridBagConstraints();
         gbcChk.gridx = 1;
@@ -385,6 +390,7 @@ public class VentanaConfiguracion extends JPanel {
         txtContactoSoporte.setText(cfg.getContactoSoporte());
         cmbAnchoTicket.setSelectedIndex(cfg.getAnchoTicketMm() == 58 ? 1 : 0);
         cmbTemaUi.setSelectedItem(cfg.getTemaUi());
+        cmbModoRedondeo.setSelectedItem(cfg.getModoRedondeoDefecto());
         chkRequerirCajaAbierta.setSelected(cfg.isRequerirCajaAbierta());
 
         chkPromosActivas.setSelected(cfg.isPromosActivas());
@@ -408,6 +414,7 @@ public class VentanaConfiguracion extends JPanel {
         cfg.setContactoSoporte(txtContactoSoporte.getText());
         cfg.setAnchoTicketMm(cmbAnchoTicket.getSelectedIndex() == 1 ? 58 : 80);
         cfg.setTemaUi((String) cmbTemaUi.getSelectedItem());
+        cfg.setModoRedondeoDefecto((ModoRedondeoPrecio) cmbModoRedondeo.getSelectedItem());
         cfg.setRequerirCajaAbierta(chkRequerirCajaAbierta.isSelected());
         cfg.setPromosActivas(chkPromosActivas.isSelected());
         cfg.setMpAccessToken(new String(txtMpToken.getPassword()));

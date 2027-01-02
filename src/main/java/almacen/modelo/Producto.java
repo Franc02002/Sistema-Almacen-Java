@@ -17,6 +17,8 @@ public class Producto {
     private String nombre;
     private String categoria;
     private BigDecimal precioUnitario;
+    private BigDecimal precioCosto;
+    private BigDecimal porcentajeGananciaObjetivo;
     private BigDecimal stockActual;
     private BigDecimal stockMinimo;
     private boolean esPesable;
@@ -27,6 +29,7 @@ public class Producto {
         this.nombre = "";
         this.categoria = "General";
         this.precioUnitario = MonedaUtil.CERO_MONEDA;
+        this.precioCosto = MonedaUtil.CERO_MONEDA;
         this.stockActual = MonedaUtil.CERO_PESO;
         this.stockMinimo = new BigDecimal("5.0000");
         this.esPesable = false;
@@ -64,14 +67,46 @@ public class Producto {
     public Producto(String codigoBarras, String nombre, String categoria,
             BigDecimal precioUnitario, BigDecimal stockActual, BigDecimal stockMinimo,
             boolean esPesable, boolean activo) {
+        this(codigoBarras, nombre, categoria, precioUnitario, MonedaUtil.CERO_MONEDA,
+                stockActual, stockMinimo, esPesable, activo);
+    }
+
+    public Producto(String codigoBarras, String nombre, String categoria,
+            BigDecimal precioUnitario, BigDecimal precioCosto, BigDecimal stockActual,
+            BigDecimal stockMinimo, boolean esPesable, boolean activo) {
+        this(codigoBarras, nombre, categoria, precioUnitario, precioCosto, null,
+                stockActual, stockMinimo, esPesable, activo);
+    }
+
+    public Producto(String codigoBarras, String nombre, String categoria,
+            BigDecimal precioUnitario, BigDecimal precioCosto, BigDecimal porcentajeGananciaObjetivo,
+            BigDecimal stockActual, BigDecimal stockMinimo, boolean esPesable, boolean activo) {
         this.codigoBarras = codigoBarras != null ? codigoBarras : "";
         this.nombre = nombre != null ? nombre : "";
         this.categoria = categoria != null ? categoria : "General";
         this.precioUnitario = MonedaUtil.redondearMoneda(precioUnitario);
+        this.precioCosto = MonedaUtil.maximoCeroMoneda(precioCosto);
+        this.porcentajeGananciaObjetivo = porcentajeGananciaObjetivo != null
+                ? MonedaUtil.redondearMoneda(porcentajeGananciaObjetivo)
+                : null;
         this.stockActual = MonedaUtil.redondearPeso(stockActual);
         this.stockMinimo = MonedaUtil.redondearPeso(stockMinimo);
         this.esPesable = esPesable;
         this.activo = activo;
+    }
+
+    /**
+     * Calcula el precio de venta sugerido aplicando un porcentaje de recargo (markup) sobre el costo.
+     * Ejemplo: costo $1000 con 35% de recargo -> $1350.00.
+     */
+    public static BigDecimal calcularPrecioVentaDesdeCostoYMargen(BigDecimal costo, BigDecimal porcentajeRecargo) {
+        BigDecimal costoSeguro = MonedaUtil.maximoCeroMoneda(costo);
+        if (costoSeguro.compareTo(BigDecimal.ZERO) <= 0) {
+            return MonedaUtil.CERO_MONEDA;
+        }
+        BigDecimal recargo = porcentajeRecargo != null ? porcentajeRecargo : MonedaUtil.CERO_MONEDA;
+        BigDecimal factor = BigDecimal.ONE.add(recargo.divide(MonedaUtil.CIEN, 6, RoundingMode.HALF_UP));
+        return MonedaUtil.maximoCeroMoneda(costoSeguro.multiply(factor));
     }
 
     /**
@@ -174,6 +209,79 @@ public class Producto {
 
     public void setPrecioUnitario(double precioUnitario) {
         this.precioUnitario = MonedaUtil.redondearMoneda(precioUnitario);
+    }
+
+    public BigDecimal getPrecioCostoDecimal() {
+        return precioCosto;
+    }
+
+    public double getPrecioCosto() {
+        return precioCosto.doubleValue();
+    }
+
+    public void setPrecioCostoDecimal(BigDecimal precioCosto) {
+        this.precioCosto = MonedaUtil.maximoCeroMoneda(precioCosto);
+    }
+
+    public void setPrecioCosto(double precioCosto) {
+        this.precioCosto = MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(precioCosto));
+    }
+
+    public boolean tienePrecioCosto() {
+        return this.precioCosto.compareTo(BigDecimal.ZERO) > 0;
+    }
+
+    /**
+     * Ganancia unitaria en pesos (Precio Venta - Precio Costo).
+     */
+    public BigDecimal getGananciaUnitariaDecimal() {
+        return MonedaUtil.redondearMoneda(this.precioUnitario.subtract(this.precioCosto));
+    }
+
+    /**
+     * Porcentaje de recargo / margen sobre el precio de costo: {@code ((Venta - Costo) / Costo) * 100}.
+     * Devuelve {@code 0.00} si no tiene precio de costo cargado.
+     */
+    public BigDecimal getPorcentajeMargenSobreCostoDecimal() {
+        if (!tienePrecioCosto()) {
+            return MonedaUtil.CERO_MONEDA;
+        }
+        return this.precioUnitario.subtract(this.precioCosto)
+                .multiply(MonedaUtil.CIEN)
+                .divide(this.precioCosto, MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
+    }
+
+    public double getPorcentajeMargenSobreCosto() {
+        return getPorcentajeMargenSobreCostoDecimal().doubleValue();
+    }
+
+    /**
+     * Devuelve el porcentaje de ganancia objetivo almacenado sin contaminación por redondeos;
+     * si aún no fue fijado explícitamente, deriva el valor desde el margen actual.
+     */
+    public BigDecimal getPorcentajeGananciaObjetivoDecimal() {
+        if (this.porcentajeGananciaObjetivo != null) {
+            return this.porcentajeGananciaObjetivo;
+        }
+        return getPorcentajeMargenSobreCostoDecimal();
+    }
+
+    public BigDecimal getPorcentajeGananciaObjetivoGuardado() {
+        return this.porcentajeGananciaObjetivo;
+    }
+
+    public void setPorcentajeGananciaObjetivoDecimal(BigDecimal porcentajeGananciaObjetivo) {
+        this.porcentajeGananciaObjetivo = porcentajeGananciaObjetivo != null
+                ? MonedaUtil.redondearMoneda(porcentajeGananciaObjetivo)
+                : null;
+    }
+
+    public void recalcularPorcentajeGananciaObjetivoDesdePrecios() {
+        if (tienePrecioCosto()) {
+            this.porcentajeGananciaObjetivo = getPorcentajeMargenSobreCostoDecimal();
+        } else {
+            this.porcentajeGananciaObjetivo = null;
+        }
     }
 
     public BigDecimal getStockActualDecimal() {

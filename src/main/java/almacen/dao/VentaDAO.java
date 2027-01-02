@@ -115,8 +115,9 @@ public class VentaDAO {
             }
 
             String sqlDet = "INSERT INTO DETALLE_VENTA (id_venta, codigo_barras, descripcion_item, "
-                    + "cantidad, peso_kilos, gramos_vendidos, precio_unitario_historico, subtotal) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                    + "cantidad, peso_kilos, gramos_vendidos, precio_unitario_historico, "
+                    + "costo_unitario_historico, costo_total, subtotal) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
             try (PreparedStatement psDet = conn.prepareStatement(sqlDet)) {
                 List<DetalleVenta> detalles = venta.getDetalles();
@@ -124,8 +125,8 @@ public class VentaDAO {
                     DetalleVenta d = detalles.get(i);
                     BigDecimal cantidadDescontar = d.getCantidadParaDescuentoStockDecimal();
 
-                    boolean stockDescontado = productoDAO.descontarStockTransaccional(
-                            conn, d.getCodigoBarras(), cantidadDescontar);
+                    boolean stockDescontado = productoDAO.descontarStockTransaccional(conn, d.getCodigoBarras(),
+                            cantidadDescontar);
                     if (!stockDescontado) {
                         conn.rollback();
                         conn.setAutoCommit(true);
@@ -139,12 +140,15 @@ public class VentaDAO {
                     psDet.setDouble(5, d.getKilosVendidosDecimal().doubleValue());
                     psDet.setInt(6, d.getGramosVendidos());
                     psDet.setDouble(7, d.getPrecioUnitarioHistoricoDecimal().doubleValue());
-                    psDet.setDouble(8, d.getSubtotalDecimal().doubleValue());
+                    psDet.setDouble(8, d.getCostoUnitarioHistoricoDecimal().doubleValue());
+                    psDet.setDouble(9, d.getCostoTotalDecimal().doubleValue());
+                    psDet.setDouble(10, d.getSubtotalDecimal().doubleValue());
                     psDet.executeUpdate();
                 }
             }
 
-            // Persistir desglose de medios de pago en PAGO_VENTA (soporta pago simple y mixto)
+            // Persistir desglose de medios de pago en PAGO_VENTA (soporta pago simple y
+            // mixto)
             String sqlPago = "INSERT INTO PAGO_VENTA (id_venta, metodo_pago, monto, referencia_mp) VALUES (?, ?, ?, ?)";
             try (PreparedStatement psPago = conn.prepareStatement(sqlPago)) {
                 if (pagos != null && !pagos.isEmpty()) {
@@ -193,9 +197,11 @@ public class VentaDAO {
     }
 
     /**
-     * Anula una venta de forma atómica (ACID): marca el ticket como {@code ANULADA},
+     * Anula una venta de forma atómica (ACID): marca el ticket como
+     * {@code ANULADA},
      * pone en $0.00 su saldo pendiente (si era fiado), reintegra el stock de todos
-     * sus renglones en {@code PRODUCTO} y registra la trazabilidad en {@code MOVIMIENTO_STOCK}.
+     * sus renglones en {@code PRODUCTO} y registra la trazabilidad en
+     * {@code MOVIMIENTO_STOCK}.
      */
     public boolean anularVentaTransaccional(int idVenta, String motivo, String usuarioAnulacion) {
         if (idVenta <= 0 || motivo == null || motivo.trim().isEmpty()) {
@@ -225,7 +231,8 @@ public class VentaDAO {
             // Reintegrar stock de cada renglón de la venta
             List<DetalleVenta> detalles = new ArrayList<>();
             String sqlDet = "SELECT d.id_detalle, d.id_venta, d.codigo_barras, d.descripcion_item, p.nombre, "
-                    + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
+                    + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, "
+                    + "d.costo_unitario_historico, d.costo_total, d.subtotal "
                     + "FROM DETALLE_VENTA d INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
                     + "WHERE d.id_venta = ?";
             try (PreparedStatement psDet = conn.prepareStatement(sqlDet)) {
@@ -318,7 +325,8 @@ public class VentaDAO {
     public List<DetalleVenta> obtenerDetallesDeVenta(int idVenta) {
         List<DetalleVenta> detalles = new ArrayList<>();
         String sql = "SELECT d.id_detalle, d.id_venta, d.codigo_barras, d.descripcion_item, p.nombre, "
-                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
+                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, "
+                + "d.costo_unitario_historico, d.costo_total, d.subtotal "
                 + "FROM DETALLE_VENTA d "
                 + "INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
                 + "WHERE d.id_venta = ? ORDER BY d.id_detalle ASC";
@@ -384,8 +392,10 @@ public class VentaDAO {
     }
 
     /**
-     * Recupera TODOS los tickets emitidos en una fecha específica (sin recorte de LIMIT),
-     * usando el intervalo exacto {@code [fecha 00:00:00, fecha+1 00:00:00)} y cargando sus detalles en lote.
+     * Recupera TODOS los tickets emitidos en una fecha específica (sin recorte de
+     * LIMIT),
+     * usando el intervalo exacto {@code [fecha 00:00:00, fecha+1 00:00:00)} y
+     * cargando sus detalles en lote.
      */
     public List<Venta> listarVentasPorFecha(LocalDate fecha) {
         List<Venta> ventas = new ArrayList<>();
@@ -396,14 +406,14 @@ public class VentaDAO {
         Timestamp finExclusivo = Timestamp.valueOf(fecha.plusDays(1).atStartOfDay());
 
         String sql = "SELECT v.id_venta, v.fecha_hora, v.monto_total, v.cantidad_items, "
-                   + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
-                   + "v.monto_recibido, v.vuelto, v.id_usuario, v.usuario_nombre, v.id_turno, "
-                   + "v.motivo_anulacion, v.fecha_anulacion, v.usuario_anulacion, "
-                   + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
-                   + "FROM VENTA v "
-                   + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
-                   + "WHERE v.fecha_hora >= ? AND v.fecha_hora < ? "
-                   + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
+                + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
+                + "v.monto_recibido, v.vuelto, v.id_usuario, v.usuario_nombre, v.id_turno, "
+                + "v.motivo_anulacion, v.fecha_anulacion, v.usuario_anulacion, "
+                + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
+                + "FROM VENTA v "
+                + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
+                + "WHERE v.fecha_hora >= ? AND v.fecha_hora < ? "
+                + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             Map<Integer, Venta> mapaPorId = new HashMap<>();
@@ -431,7 +441,8 @@ public class VentaDAO {
     }
 
     /**
-     * Lista el historial completo de compras asociadas a un cliente (pendientes y ya saldadas).
+     * Lista el historial completo de compras asociadas a un cliente (pendientes y
+     * ya saldadas).
      */
     public List<Venta> listarHistorialVentasPorCliente(int idCliente) {
         List<Venta> ventas = new ArrayList<>();
@@ -439,14 +450,14 @@ public class VentaDAO {
             return ventas;
         }
         String sql = "SELECT v.id_venta, v.fecha_hora, v.monto_total, v.cantidad_items, "
-                   + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
-                   + "v.monto_recibido, v.vuelto, v.id_usuario, v.usuario_nombre, v.id_turno, "
-                   + "v.motivo_anulacion, v.fecha_anulacion, v.usuario_anulacion, "
-                   + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
-                   + "FROM VENTA v "
-                   + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
-                   + "WHERE v.id_cliente = ? "
-                   + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
+                + "v.metodo_pago, v.estado_pago, v.id_cliente, v.saldo_pendiente, v.referencia_mp, "
+                + "v.monto_recibido, v.vuelto, v.id_usuario, v.usuario_nombre, v.id_turno, "
+                + "v.motivo_anulacion, v.fecha_anulacion, v.usuario_anulacion, "
+                + "COALESCE(c.nombre_completo, '') AS nombre_cliente "
+                + "FROM VENTA v "
+                + "LEFT JOIN CLIENTE_DEUDOR c ON v.id_cliente = c.id_cliente "
+                + "WHERE v.id_cliente = ? "
+                + "ORDER BY v.fecha_hora DESC, v.id_venta DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             Map<Integer, Venta> mapaPorId = new HashMap<>();
@@ -553,7 +564,8 @@ public class VentaDAO {
             placeholders.append('?');
         }
         String sql = "SELECT d.id_detalle, d.id_venta, d.codigo_barras, d.descripcion_item, p.nombre, "
-                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, d.subtotal "
+                + "d.cantidad, d.peso_kilos, d.gramos_vendidos, d.precio_unitario_historico, "
+                + "d.costo_unitario_historico, d.costo_total, d.subtotal "
                 + "FROM DETALLE_VENTA d "
                 + "INNER JOIN PRODUCTO p ON d.codigo_barras = p.codigo_barras "
                 + "WHERE d.id_venta IN (" + placeholders + ") "
@@ -597,6 +609,8 @@ public class VentaDAO {
         d.setKilosVendidosDecimal(MonedaUtil.redondearPeso(rs.getDouble("peso_kilos")));
         d.setGramosVendidos(rs.getInt("gramos_vendidos"));
         d.setPrecioUnitarioHistoricoDecimal(MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario_historico")));
+        d.setCostoUnitarioHistoricoDecimal(MonedaUtil.redondearMoneda(rs.getDouble("costo_unitario_historico")));
+        d.setCostoTotalDecimal(MonedaUtil.redondearMoneda(rs.getDouble("costo_total")));
         d.setSubtotalDecimal(MonedaUtil.redondearMoneda(rs.getDouble("subtotal")));
         return d;
     }
