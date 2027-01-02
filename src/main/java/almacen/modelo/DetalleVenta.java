@@ -1,5 +1,6 @@
 package almacen.modelo;
 
+import almacen.util.GestorPromociones;
 import almacen.util.MonedaUtil;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -24,6 +25,8 @@ public class DetalleVenta {
     private BigDecimal kilosVendidos;
     private int gramosVendidos;
     private BigDecimal precioUnitarioHistorico;
+    private BigDecimal costoUnitarioHistorico;
+    private BigDecimal costoTotal;
     private BigDecimal porcentajeDescuento;
     private BigDecimal montoDescuento;
     private BigDecimal subtotal;
@@ -38,6 +41,8 @@ public class DetalleVenta {
         this.kilosVendidos = MonedaUtil.CERO_PESO;
         this.gramosVendidos = 0;
         this.precioUnitarioHistorico = MonedaUtil.CERO_MONEDA;
+        this.costoUnitarioHistorico = MonedaUtil.CERO_MONEDA;
+        this.costoTotal = MonedaUtil.CERO_MONEDA;
         this.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
         this.montoDescuento = MonedaUtil.CERO_MONEDA;
         this.subtotal = MonedaUtil.CERO_MONEDA;
@@ -68,6 +73,8 @@ public class DetalleVenta {
         this.kilosVendidos = MonedaUtil.CERO_PESO;
         this.gramosVendidos = 0;
         this.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(precioUnitarioHistorico);
+        this.costoUnitarioHistorico = MonedaUtil.CERO_MONEDA;
+        this.costoTotal = MonedaUtil.CERO_MONEDA;
         this.porcentajeDescuento = MonedaUtil.CERO_MONEDA;
         this.montoDescuento = MonedaUtil.CERO_MONEDA;
         this.subtotal = MonedaUtil.CERO_MONEDA;
@@ -115,14 +122,8 @@ public class DetalleVenta {
         if (esItemPorPeso() || this.categoria == null || this.cantidad <= 0) {
             return false;
         }
-        String cat = this.categoria.trim();
-        if ("Higiene".equalsIgnoreCase(cat) && this.cantidad >= 4) {
-            return true;
-        }
-        if ("Galletitas".equalsIgnoreCase(cat) && this.cantidad >= 3) {
-            return true;
-        }
-        return false;
+        return GestorPromociones.obtenerPorcentajeDescuento(this.categoria, this.cantidad)
+                .compareTo(BigDecimal.ZERO) > 0;
     }
 
     public boolean tieneDescuentoAplicado() {
@@ -142,6 +143,10 @@ public class DetalleVenta {
                         .divide(MonedaUtil.MIL, MonedaUtil.ESCALA_PESO_KG, RoundingMode.HALF_UP);
                 this.subtotal = MonedaUtil.maximoCeroMoneda(kilosDeGramos.multiply(precioSeguro));
             }
+            if (this.idDetalle == 0) {
+                this.costoTotal = MonedaUtil.maximoCeroMoneda(
+                        getCantidadParaDescuentoStockDecimal().multiply(this.costoUnitarioHistorico));
+            }
         } else {
             if ((this.categoria == null || this.categoria.isEmpty())
                     && this.subtotal.compareTo(BigDecimal.ZERO) > 0
@@ -154,9 +159,7 @@ public class DetalleVenta {
                     .multiply(BigDecimal.valueOf(cantSegura))
                     .setScale(MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
 
-            this.porcentajeDescuento = aplicaDescuentoPromocional()
-                    ? PORCENTAJE_DTO_PROMO
-                    : MonedaUtil.CERO_MONEDA;
+            this.porcentajeDescuento = GestorPromociones.obtenerPorcentajeDescuento(this.categoria, cantSegura);
 
             BigDecimal pctSeguro = this.porcentajeDescuento;
             if (pctSeguro.compareTo(BigDecimal.ZERO) < 0) {
@@ -169,6 +172,10 @@ public class DetalleVenta {
                     .multiply(pctSeguro)
                     .divide(MonedaUtil.CIEN, MonedaUtil.ESCALA_MONEDA, RoundingMode.HALF_UP);
             this.subtotal = MonedaUtil.maximoCeroMoneda(subtotalBruto.subtract(this.montoDescuento));
+            if (this.idDetalle == 0) {
+                this.costoTotal = MonedaUtil.maximoCeroMoneda(
+                        this.costoUnitarioHistorico.multiply(BigDecimal.valueOf(cantSegura)));
+            }
         }
     }
 
@@ -287,6 +294,43 @@ public class DetalleVenta {
 
     public void setPrecioUnitarioHistorico(double precioUnitarioHistorico) {
         this.precioUnitarioHistorico = MonedaUtil.maximoCeroMoneda(MonedaUtil.redondearMoneda(precioUnitarioHistorico));
+    }
+
+    public BigDecimal getCostoUnitarioHistoricoDecimal() {
+        return costoUnitarioHistorico;
+    }
+
+    public double getCostoUnitarioHistorico() {
+        return costoUnitarioHistorico.doubleValue();
+    }
+
+    public void setCostoUnitarioHistoricoDecimal(BigDecimal costoUnitarioHistorico) {
+        this.costoUnitarioHistorico = MonedaUtil.maximoCeroMoneda(costoUnitarioHistorico);
+        if (this.idDetalle == 0) {
+            if (esItemPorPeso()) {
+                this.costoTotal = MonedaUtil.maximoCeroMoneda(
+                        getCantidadParaDescuentoStockDecimal().multiply(this.costoUnitarioHistorico));
+            } else {
+                this.costoTotal = MonedaUtil.maximoCeroMoneda(
+                        this.costoUnitarioHistorico.multiply(BigDecimal.valueOf(Math.max(0, this.cantidad))));
+            }
+        }
+    }
+
+    public BigDecimal getCostoTotalDecimal() {
+        return costoTotal;
+    }
+
+    public double getCostoTotal() {
+        return costoTotal.doubleValue();
+    }
+
+    public void setCostoTotalDecimal(BigDecimal costoTotal) {
+        this.costoTotal = MonedaUtil.maximoCeroMoneda(costoTotal);
+    }
+
+    public BigDecimal getGananciaNetaDecimal() {
+        return MonedaUtil.redondearMoneda(this.subtotal.subtract(this.costoTotal));
     }
 
     public BigDecimal getPorcentajeDescuentoDecimal() {

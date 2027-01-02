@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS PRODUCTO (
     nombre VARCHAR(120) NOT NULL,
     categoria VARCHAR(60) NOT NULL,
     precio_unitario DECIMAL(12, 2) NOT NULL,
+    precio_costo DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    porcentaje_ganancia_objetivo DECIMAL(8, 2) NULL,
     stock_actual DECIMAL(12, 4) NOT NULL,
     stock_minimo DECIMAL(12, 4) DEFAULT 5.0000 NOT NULL,
     es_pesable BOOLEAN DEFAULT FALSE NOT NULL,
@@ -39,6 +41,14 @@ CREATE TABLE IF NOT EXISTS VENTA (
     id_cliente INTEGER NULL,
     saldo_pendiente DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
     referencia_mp VARCHAR(100) DEFAULT '' NOT NULL,
+    monto_recibido DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    vuelto DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    id_usuario INTEGER NULL,
+    usuario_nombre VARCHAR(80) DEFAULT '' NOT NULL,
+    id_turno INTEGER NULL,
+    motivo_anulacion VARCHAR(250) DEFAULT '' NOT NULL,
+    fecha_anulacion TIMESTAMP NULL,
+    usuario_anulacion VARCHAR(80) DEFAULT '' NOT NULL,
     CONSTRAINT fk_venta_cliente FOREIGN KEY (id_cliente) REFERENCES CLIENTE_DEUDOR(id_cliente)
 );
 
@@ -52,6 +62,8 @@ CREATE TABLE IF NOT EXISTS DETALLE_VENTA (
     peso_kilos DECIMAL(12, 4) DEFAULT 0.0000 NOT NULL,
     gramos_vendidos INTEGER DEFAULT 0 NOT NULL,
     precio_unitario_historico DECIMAL(12, 2) NOT NULL,
+    costo_unitario_historico DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
+    costo_total DECIMAL(12, 2) DEFAULT 0.00 NOT NULL,
     subtotal DECIMAL(12, 2) NOT NULL,
     CONSTRAINT fk_det_venta FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE,
     CONSTRAINT fk_det_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras)

@@ -32,7 +32,8 @@ public class MetricaDAO {
 
     private BigDecimal obtenerMontoEnIntervaloDecimal(Timestamp inicioInclusivo, Timestamp finExclusivo) {
         BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
-        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
+        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA "
+                   + "WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora < ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -52,7 +53,8 @@ public class MetricaDAO {
 
     public double obtenerMontoEnRango(Timestamp inicio, Timestamp fin) {
         BigDecimal montoTotal = MonedaUtil.CERO_MONEDA;
-        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA WHERE fecha_hora >= ? AND fecha_hora <= ?";
+        String sql = "SELECT COALESCE(SUM(monto_total), 0) AS total FROM VENTA "
+                   + "WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora <= ?";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -68,6 +70,49 @@ public class MetricaDAO {
             LOGGER.error("Error al consultar monto en rango", e);
         }
         return montoTotal.doubleValue();
+    }
+
+    private BigDecimal obtenerGananciaEnIntervaloDecimal(Timestamp inicioInclusivo, Timestamp finExclusivo) {
+        BigDecimal gananciaTotal = MonedaUtil.CERO_MONEDA;
+        String sql = "SELECT COALESCE(SUM(d.subtotal - d.costo_total), 0) AS ganancia "
+                   + "FROM DETALLE_VENTA d "
+                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta "
+                   + "WHERE v.estado_pago <> 'ANULADA' AND v.fecha_hora >= ? AND v.fecha_hora < ?";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setTimestamp(1, inicioInclusivo);
+                ps.setTimestamp(2, finExclusivo);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        gananciaTotal = MonedaUtil.redondearMoneda(rs.getDouble("ganancia"));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al consultar ganancia neta en intervalo [{} - {})", inicioInclusivo, finExclusivo, e);
+        }
+        return gananciaTotal;
+    }
+
+    public double obtenerGananciaNetaDiaria(LocalDate fecha) {
+        Timestamp inicio = Timestamp.valueOf(fecha.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(fecha.plusDays(1).atStartOfDay());
+        return obtenerGananciaEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
+    }
+
+    public double obtenerGananciaNetaSemanal(LocalDate fechaReferencia) {
+        LocalDate lunesSemana = fechaReferencia.minusDays(fechaReferencia.getDayOfWeek().getValue() - 1);
+        Timestamp inicio = Timestamp.valueOf(lunesSemana.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(lunesSemana.plusDays(7).atStartOfDay());
+        return obtenerGananciaEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
+    }
+
+    public double obtenerGananciaNetaMensual(LocalDate fechaReferencia) {
+        LocalDate primerDiaMes = LocalDate.of(fechaReferencia.getYear(), fechaReferencia.getMonthValue(), 1);
+        Timestamp inicio = Timestamp.valueOf(primerDiaMes.atStartOfDay());
+        Timestamp finExclusivo = Timestamp.valueOf(primerDiaMes.plusMonths(1).atStartOfDay());
+        return obtenerGananciaEnIntervaloDecimal(inicio, finExclusivo).doubleValue();
     }
 
     public double obtenerMontoTotalDiario(LocalDate fecha) {
@@ -128,10 +173,12 @@ public class MetricaDAO {
 
         String sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
                    + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
-                   + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
+                   + "COALESCE(SUM(d.subtotal), 0) AS monto_generado, "
+                   + "COALESCE(SUM(d.costo_total), 0) AS costo_generado, "
+                   + "COALESCE(SUM(d.subtotal - d.costo_total), 0) AS ganancia_generada "
                    + "FROM PRODUCTO p "
                    + "INNER JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
-                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta " + filtroJoin
+                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' " + filtroJoin
                    + "WHERE p.activo = TRUE "
                    + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                    + "HAVING COALESCE(SUM(d.subtotal), 0) > 0 "
@@ -159,6 +206,53 @@ public class MetricaDAO {
     }
 
     /**
+     * Obtiene el ranking de productos MÁS RENTABLES (mayor ganancia neta real) dentro del período.
+     */
+    public List<ResumenProductoVenta> obtenerProductosMasRentablesEnPeriodo(LocalDate fechaInicio,
+                                                                            LocalDate fechaFinInclusiva,
+                                                                            int limite) {
+        List<ResumenProductoVenta> resultado = new ArrayList<>();
+        if (limite <= 0) {
+            return resultado;
+        }
+        boolean filtrarFechas = (fechaInicio != null && fechaFinInclusiva != null);
+        String filtroJoin = filtrarFechas ? "AND v.fecha_hora >= ? AND v.fecha_hora < ? " : "";
+
+        String sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
+                   + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
+                   + "COALESCE(SUM(d.subtotal), 0) AS monto_generado, "
+                   + "COALESCE(SUM(d.costo_total), 0) AS costo_generado, "
+                   + "COALESCE(SUM(d.subtotal - d.costo_total), 0) AS ganancia_generada "
+                   + "FROM PRODUCTO p "
+                   + "INNER JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                   + "INNER JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' " + filtroJoin
+                   + "WHERE p.activo = TRUE "
+                   + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
+                   + "HAVING COALESCE(SUM(d.subtotal), 0) > 0 "
+                   + "ORDER BY ganancia_generada DESC, monto_generado DESC, p.nombre ASC "
+                   + "LIMIT ?";
+        try {
+            Connection conn = ConexionBD.obtenerConexion();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                int idx = 1;
+                if (filtrarFechas) {
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaInicio.atStartOfDay()));
+                    ps.setTimestamp(idx++, Timestamp.valueOf(fechaFinInclusiva.plusDays(1).atStartOfDay()));
+                }
+                ps.setInt(idx, limite);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        resultado.add(mapearResumenProducto(rs));
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("Error al obtener ranking de productos más rentables", e);
+        }
+        return resultado;
+    }
+
+    /**
      * Obtiene el ranking de productos MENOS vendidos dentro del período indicado
      * (incluyendo productos activos con 0 ventas en ese período).
      */
@@ -174,20 +268,25 @@ public class MetricaDAO {
         if (filtrarFechas) {
             sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
                 + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.cantidad ELSE 0 END), 0) AS unidades_vendidas, "
-                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.costo_total ELSE 0 END), 0) AS costo_generado, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN (d.subtotal - d.costo_total) ELSE 0 END), 0) AS ganancia_generada "
                 + "FROM PRODUCTO p "
                 + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
-                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.fecha_hora >= ? AND v.fecha_hora < ? "
+                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' AND v.fecha_hora >= ? AND v.fecha_hora < ? "
                 + "WHERE p.activo = TRUE "
                 + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                 + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
                 + "LIMIT ?";
         } else {
             sql = "SELECT p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual, "
-                + "COALESCE(SUM(d.cantidad), 0) AS unidades_vendidas, "
-                + "COALESCE(SUM(d.subtotal), 0) AS monto_generado "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.cantidad ELSE 0 END), 0) AS unidades_vendidas, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.subtotal ELSE 0 END), 0) AS monto_generado, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN d.costo_total ELSE 0 END), 0) AS costo_generado, "
+                + "COALESCE(SUM(CASE WHEN v.id_venta IS NOT NULL THEN (d.subtotal - d.costo_total) ELSE 0 END), 0) AS ganancia_generada "
                 + "FROM PRODUCTO p "
                 + "LEFT JOIN DETALLE_VENTA d ON p.codigo_barras = d.codigo_barras "
+                + "LEFT JOIN VENTA v ON d.id_venta = v.id_venta AND v.estado_pago <> 'ANULADA' "
                 + "WHERE p.activo = TRUE "
                 + "GROUP BY p.codigo_barras, p.nombre, p.categoria, p.precio_unitario, p.stock_actual "
                 + "ORDER BY unidades_vendidas ASC, monto_generado ASC, p.nombre ASC "
@@ -222,7 +321,9 @@ public class MetricaDAO {
                 MonedaUtil.redondearMoneda(rs.getDouble("precio_unitario")).doubleValue(),
                 MonedaUtil.redondearPeso(rs.getDouble("stock_actual")).doubleValue(),
                 rs.getInt("unidades_vendidas"),
-                MonedaUtil.redondearMoneda(rs.getDouble("monto_generado")).doubleValue()
+                MonedaUtil.redondearMoneda(rs.getDouble("monto_generado")).doubleValue(),
+                MonedaUtil.redondearMoneda(rs.getDouble("costo_generado")).doubleValue(),
+                MonedaUtil.redondearMoneda(rs.getDouble("ganancia_generada")).doubleValue()
         );
     }
 
@@ -233,11 +334,15 @@ public class MetricaDAO {
         List<ResumenMetricaDia> desglose = new ArrayList<>();
         String sqlDia = "SELECT COUNT(*) AS tickets, COALESCE(SUM(cantidad_items), 0) AS unidades, "
                       + "COALESCE(SUM(monto_total), 0) AS monto "
-                      + "FROM VENTA WHERE fecha_hora >= ? AND fecha_hora < ?";
+                      + "FROM VENTA WHERE estado_pago <> 'ANULADA' AND fecha_hora >= ? AND fecha_hora < ?";
+        String sqlGananciaDia = "SELECT COALESCE(SUM(d.subtotal - d.costo_total), 0) AS ganancia "
+                              + "FROM DETALLE_VENTA d INNER JOIN VENTA v ON d.id_venta = v.id_venta "
+                              + "WHERE v.estado_pago <> 'ANULADA' AND v.fecha_hora >= ? AND v.fecha_hora < ?";
 
         try {
             Connection conn = ConexionBD.obtenerConexion();
-            try (PreparedStatement ps = conn.prepareStatement(sqlDia)) {
+            try (PreparedStatement ps = conn.prepareStatement(sqlDia);
+                 PreparedStatement psGan = conn.prepareStatement(sqlGananciaDia)) {
                 for (int i = 0; i < 7; i++) {
                     LocalDate fechaDia = lunesReal.plusDays(i);
                     Timestamp inicioDia = Timestamp.valueOf(fechaDia.atStartOfDay());
@@ -256,13 +361,23 @@ public class MetricaDAO {
                         }
                     }
 
+                    psGan.setTimestamp(1, inicioDia);
+                    psGan.setTimestamp(2, finDiaExclusivo);
+                    BigDecimal ganancia = MonedaUtil.CERO_MONEDA;
+                    try (ResultSet rsGan = psGan.executeQuery()) {
+                        if (rsGan.next()) {
+                            ganancia = MonedaUtil.redondearMoneda(rsGan.getDouble("ganancia"));
+                        }
+                    }
+
                     ResumenMetricaDia resumenDia = new ResumenMetricaDia(
                             i + 1,
                             NOMBRES_DIAS[i],
                             fechaDia,
                             tickets,
                             unidades,
-                            monto.doubleValue()
+                            monto.doubleValue(),
+                            ganancia.doubleValue()
                     );
                     desglose.add(resumenDia);
                 }
@@ -275,7 +390,7 @@ public class MetricaDAO {
 
     public List<LocalDate> listarLunesDeSemanasExistentes() {
         Set<LocalDate> lunesUnicos = new LinkedHashSet<>();
-        String sql = "SELECT fecha_hora FROM VENTA ORDER BY fecha_hora DESC";
+        String sql = "SELECT fecha_hora FROM VENTA WHERE estado_pago <> 'ANULADA' ORDER BY fecha_hora DESC";
         try {
             Connection conn = ConexionBD.obtenerConexion();
             try (PreparedStatement ps = conn.prepareStatement(sql);

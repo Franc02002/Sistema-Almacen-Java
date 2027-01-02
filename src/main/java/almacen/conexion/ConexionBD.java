@@ -1,16 +1,30 @@
 package almacen.conexion;
 
 import almacen.util.ConfiguracionEnv;
+import almacen.util.PasswordUtil;
 import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,10 +40,39 @@ public class ConexionBD {
 
     private static Connection conexionUnica = null;
     private static String motorActivo = "SQLITE";
-    private static String rutaCarpetaDatos = "datos_almacen";
+    private static String rutaCarpetaDatos = resolverCarpetaDatosPorDefecto();
+    private static String rutaBackupExterno = "";
     private static final int MAX_BACKUPS_DIARIOS = 30;
 
     private ConexionBD() {
+    }
+
+    /**
+     * Resuelve el directorio persistente de datos:
+     * 1) Si existe {@code DB_DIR} en {@code .env} o entorno del SO, usa esa ruta.
+     * 2) Si ya existe {@code datos_almacen/almacen_local.db} en el directorio de trabajo (modo portable/dev), la conserva.
+     * 3) En instalaciones de Windows (ej. Program Files vía jpackage), usa {@code %LOCALAPPDATA%\SistemaAlmacenPOS\datos_almacen}.
+     */
+    public static String resolverCarpetaDatosPorDefecto() {
+        String dbDirEnv = ConfiguracionEnv.obtener("DB_DIR", "").trim();
+        if (!dbDirEnv.isEmpty()) {
+            return dbDirEnv;
+        }
+        File localDb = new File("datos_almacen", "almacen_local.db");
+        File localDir = new File("datos_almacen");
+        if (localDb.exists() || localDir.exists()) {
+            return "datos_almacen";
+        }
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.trim().isEmpty()) {
+            return new File(new File(localAppData.trim(), "SistemaAlmacenPOS"), "datos_almacen").getAbsolutePath();
+        }
+        String userHome = System.getProperty("user.home", ".");
+        return new File(new File(userHome, ".sistema_almacen_pos"), "datos_almacen").getAbsolutePath();
+    }
+
+    public static synchronized String getRutaCarpetaDatos() {
+        return rutaCarpetaDatos;
     }
 
     /**
@@ -40,6 +83,14 @@ public class ConexionBD {
             cerrarConexion();
             rutaCarpetaDatos = nuevaCarpeta.trim();
         }
+    }
+
+    public static synchronized void configurarRutaBackupExterno(String nuevaRuta) {
+        rutaBackupExterno = (nuevaRuta != null) ? nuevaRuta.trim() : "";
+    }
+
+    public static synchronized String getRutaBackupExterno() {
+        return rutaBackupExterno;
     }
 
     public static synchronized String getMotorActivo() {
@@ -126,6 +177,8 @@ public class ConexionBD {
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT 0 NOT NULL, "
@@ -160,6 +213,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INTEGER DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -191,12 +246,69 @@ public class ConexionBD {
                             + "origen VARCHAR(30) NOT NULL, "
                             + "observacion VARCHAR(200), "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS CONFIGURACION_NEGOCIO ("
+                            + "clave VARCHAR(80) NOT NULL PRIMARY KEY, "
+                            + "valor VARCHAR(500) DEFAULT '' NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS PROMOCION_CATEGORIA ("
+                            + "id_promocion INTEGER PRIMARY KEY AUTOINCREMENT, "
+                            + "categoria VARCHAR(80) NOT NULL, "
+                            + "cantidad_minima INTEGER NOT NULL, "
+                            + "porcentaje_descuento DECIMAL(5,2) NOT NULL, "
+                            + "activa BOOLEAN DEFAULT 1 NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS USUARIO ("
+                            + "id_usuario INTEGER PRIMARY KEY AUTOINCREMENT, "
+                            + "username VARCHAR(60) NOT NULL UNIQUE, "
+                            + "nombre_completo VARCHAR(120) NOT NULL, "
+                            + "rol VARCHAR(20) NOT NULL, "
+                            + "password_hash VARCHAR(200) NOT NULL, "
+                            + "password_salt VARCHAR(80) NOT NULL, "
+                            + "activo BOOLEAN DEFAULT 1 NOT NULL, "
+                            + "debe_cambiar_clave BOOLEAN DEFAULT 0 NOT NULL, "
+                            + "creado_en TIMESTAMP NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS CAJA_TURNO ("
+                            + "id_turno INTEGER PRIMARY KEY AUTOINCREMENT, "
+                            + "id_usuario_apertura INTEGER NULL, "
+                            + "usuario_apertura VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_apertura TIMESTAMP NOT NULL, "
+                            + "monto_inicial_efectivo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "estado VARCHAR(20) DEFAULT 'ABIERTA' NOT NULL, "
+                            + "id_usuario_cierre INTEGER NULL, "
+                            + "usuario_cierre VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_cierre TIMESTAMP NULL, "
+                            + "efectivo_esperado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "efectivo_contado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "diferencia DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "observacion_cierre VARCHAR(300) DEFAULT '' NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS MOVIMIENTO_CAJA ("
+                            + "id_movimiento INTEGER PRIMARY KEY AUTOINCREMENT, "
+                            + "id_turno INTEGER NOT NULL, "
+                            + "fecha_hora TIMESTAMP NOT NULL, "
+                            + "tipo VARCHAR(20) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "concepto VARCHAR(200) NOT NULL, "
+                            + "usuario VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "FOREIGN KEY (id_turno) REFERENCES CAJA_TURNO(id_turno) ON DELETE CASCADE)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS PAGO_VENTA ("
+                            + "id_pago_venta INTEGER PRIMARY KEY AUTOINCREMENT, "
+                            + "id_venta INTEGER NOT NULL, "
+                            + "metodo_pago VARCHAR(40) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "referencia_mp VARCHAR(100) DEFAULT '' NOT NULL, "
+                            + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE)");
                 } else if ("MYSQL".equals(motorActivo)) {
                     stmt.execute("CREATE TABLE IF NOT EXISTS PRODUCTO ("
                             + "codigo_barras VARCHAR(50) NOT NULL PRIMARY KEY, "
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT FALSE NOT NULL, "
@@ -231,6 +343,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INT DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -262,12 +376,69 @@ public class ConexionBD {
                             + "origen VARCHAR(30) NOT NULL, "
                             + "observacion VARCHAR(200), "
                             + "FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS CONFIGURACION_NEGOCIO ("
+                            + "clave VARCHAR(80) NOT NULL PRIMARY KEY, "
+                            + "valor VARCHAR(500) DEFAULT '' NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS PROMOCION_CATEGORIA ("
+                            + "id_promocion INT AUTO_INCREMENT PRIMARY KEY, "
+                            + "categoria VARCHAR(80) NOT NULL, "
+                            + "cantidad_minima INT NOT NULL, "
+                            + "porcentaje_descuento DECIMAL(5,2) NOT NULL, "
+                            + "activa BOOLEAN DEFAULT TRUE NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS USUARIO ("
+                            + "id_usuario INT AUTO_INCREMENT PRIMARY KEY, "
+                            + "username VARCHAR(60) NOT NULL UNIQUE, "
+                            + "nombre_completo VARCHAR(120) NOT NULL, "
+                            + "rol VARCHAR(20) NOT NULL, "
+                            + "password_hash VARCHAR(200) NOT NULL, "
+                            + "password_salt VARCHAR(80) NOT NULL, "
+                            + "activo BOOLEAN DEFAULT TRUE NOT NULL, "
+                            + "debe_cambiar_clave BOOLEAN DEFAULT FALSE NOT NULL, "
+                            + "creado_en TIMESTAMP NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS CAJA_TURNO ("
+                            + "id_turno INT AUTO_INCREMENT PRIMARY KEY, "
+                            + "id_usuario_apertura INT NULL, "
+                            + "usuario_apertura VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_apertura TIMESTAMP NOT NULL, "
+                            + "monto_inicial_efectivo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "estado VARCHAR(20) DEFAULT 'ABIERTA' NOT NULL, "
+                            + "id_usuario_cierre INT NULL, "
+                            + "usuario_cierre VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_cierre TIMESTAMP NULL, "
+                            + "efectivo_esperado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "efectivo_contado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "diferencia DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "observacion_cierre VARCHAR(300) DEFAULT '' NOT NULL)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS MOVIMIENTO_CAJA ("
+                            + "id_movimiento INT AUTO_INCREMENT PRIMARY KEY, "
+                            + "id_turno INT NOT NULL, "
+                            + "fecha_hora TIMESTAMP NOT NULL, "
+                            + "tipo VARCHAR(20) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "concepto VARCHAR(200) NOT NULL, "
+                            + "usuario VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "FOREIGN KEY (id_turno) REFERENCES CAJA_TURNO(id_turno) ON DELETE CASCADE)");
+
+                    stmt.execute("CREATE TABLE IF NOT EXISTS PAGO_VENTA ("
+                            + "id_pago_venta INT AUTO_INCREMENT PRIMARY KEY, "
+                            + "id_venta INT NOT NULL, "
+                            + "metodo_pago VARCHAR(40) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "referencia_mp VARCHAR(100) DEFAULT '' NOT NULL, "
+                            + "FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE)");
                 } else {
                     ejecutarDdlSeguro(stmt, "CREATE TABLE PRODUCTO ("
                             + "codigo_barras VARCHAR(50) NOT NULL PRIMARY KEY, "
                             + "nombre VARCHAR(120) NOT NULL, "
                             + "categoria VARCHAR(60) NOT NULL, "
                             + "precio_unitario DECIMAL(12,2) NOT NULL, "
+                            + "precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "porcentaje_ganancia_objetivo DECIMAL(8,2) NULL, "
                             + "stock_actual DECIMAL(12,4) NOT NULL, "
                             + "stock_minimo DECIMAL(12,4) DEFAULT 5.0000 NOT NULL, "
                             + "es_pesable BOOLEAN DEFAULT FALSE NOT NULL, "
@@ -302,6 +473,8 @@ public class ConexionBD {
                             + "peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL, "
                             + "gramos_vendidos INTEGER DEFAULT 0 NOT NULL, "
                             + "precio_unitario_historico DECIMAL(12,2) NOT NULL, "
+                            + "costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
                             + "subtotal DECIMAL(12,2) NOT NULL, "
                             + "CONSTRAINT fk_det_venta FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE, "
                             + "CONSTRAINT fk_det_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
@@ -333,6 +506,61 @@ public class ConexionBD {
                             + "origen VARCHAR(30) NOT NULL, "
                             + "observacion VARCHAR(200), "
                             + "CONSTRAINT fk_mov_prod FOREIGN KEY (codigo_barras) REFERENCES PRODUCTO(codigo_barras))");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE CONFIGURACION_NEGOCIO ("
+                            + "clave VARCHAR(80) NOT NULL PRIMARY KEY, "
+                            + "valor VARCHAR(500) DEFAULT '' NOT NULL)");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE PROMOCION_CATEGORIA ("
+                            + "id_promocion INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 1) PRIMARY KEY, "
+                            + "categoria VARCHAR(80) NOT NULL, "
+                            + "cantidad_minima INTEGER NOT NULL, "
+                            + "porcentaje_descuento DECIMAL(5,2) NOT NULL, "
+                            + "activa BOOLEAN DEFAULT TRUE NOT NULL)");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE USUARIO ("
+                            + "id_usuario INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 1) PRIMARY KEY, "
+                            + "username VARCHAR(60) NOT NULL UNIQUE, "
+                            + "nombre_completo VARCHAR(120) NOT NULL, "
+                            + "rol VARCHAR(20) NOT NULL, "
+                            + "password_hash VARCHAR(200) NOT NULL, "
+                            + "password_salt VARCHAR(80) NOT NULL, "
+                            + "activo BOOLEAN DEFAULT TRUE NOT NULL, "
+                            + "debe_cambiar_clave BOOLEAN DEFAULT FALSE NOT NULL, "
+                            + "creado_en TIMESTAMP NOT NULL)");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE CAJA_TURNO ("
+                            + "id_turno INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 1) PRIMARY KEY, "
+                            + "id_usuario_apertura INTEGER NULL, "
+                            + "usuario_apertura VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_apertura TIMESTAMP NOT NULL, "
+                            + "monto_inicial_efectivo DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "estado VARCHAR(20) DEFAULT 'ABIERTA' NOT NULL, "
+                            + "id_usuario_cierre INTEGER NULL, "
+                            + "usuario_cierre VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "fecha_cierre TIMESTAMP NULL, "
+                            + "efectivo_esperado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "efectivo_contado DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "diferencia DECIMAL(12,2) DEFAULT 0.00 NOT NULL, "
+                            + "observacion_cierre VARCHAR(300) DEFAULT '' NOT NULL)");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE MOVIMIENTO_CAJA ("
+                            + "id_movimiento INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 1) PRIMARY KEY, "
+                            + "id_turno INTEGER NOT NULL, "
+                            + "fecha_hora TIMESTAMP NOT NULL, "
+                            + "tipo VARCHAR(20) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "concepto VARCHAR(200) NOT NULL, "
+                            + "usuario VARCHAR(80) DEFAULT '' NOT NULL, "
+                            + "CONSTRAINT fk_mov_caja_turno FOREIGN KEY (id_turno) REFERENCES CAJA_TURNO(id_turno) ON DELETE CASCADE)");
+
+                    ejecutarDdlSeguro(stmt, "CREATE TABLE PAGO_VENTA ("
+                            + "id_pago_venta INTEGER GENERATED BY DEFAULT AS IDENTITY (START WITH 1) PRIMARY KEY, "
+                            + "id_venta INTEGER NOT NULL, "
+                            + "metodo_pago VARCHAR(40) NOT NULL, "
+                            + "monto DECIMAL(12,2) NOT NULL, "
+                            + "referencia_mp VARCHAR(100) DEFAULT '' NOT NULL, "
+                            + "CONSTRAINT fk_pago_vta FOREIGN KEY (id_venta) REFERENCES VENTA(id_venta) ON DELETE CASCADE)");
                 }
 
                 // Migraciones no destructivas sobre bases de datos existentes
@@ -340,9 +568,23 @@ public class ConexionBD {
                 ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN id_cliente INTEGER NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN saldo_pendiente DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN referencia_mp VARCHAR(100) DEFAULT '' NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN monto_recibido DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN vuelto DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN id_usuario INTEGER NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN usuario_nombre VARCHAR(80) DEFAULT '' NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN id_turno INTEGER NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN motivo_anulacion VARCHAR(250) DEFAULT '' NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN fecha_anulacion TIMESTAMP NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE VENTA ADD COLUMN usuario_anulacion VARCHAR(80) DEFAULT '' NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PAGO_DEUDA ADD COLUMN id_turno INTEGER NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PAGO_DEUDA ADD COLUMN usuario_nombre VARCHAR(80) DEFAULT '' NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN descripcion_item VARCHAR(160) DEFAULT '' NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN peso_kilos DECIMAL(12,4) DEFAULT 0.0000 NOT NULL");
                 ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN gramos_vendidos INTEGER DEFAULT 0 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PRODUCTO ADD COLUMN precio_costo DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE PRODUCTO ADD COLUMN porcentaje_ganancia_objetivo DECIMAL(8,2) NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN costo_unitario_historico DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
+                ejecutarDdlSeguro(stmt, "ALTER TABLE DETALLE_VENTA ADD COLUMN costo_total DECIMAL(12,2) DEFAULT 0.00 NOT NULL");
 
                 // Migración de columna explícita es_pesable preservando comportamiento en bases preexistentes
                 boolean colPesableNueva = intentarEjecutarDdl(
@@ -370,14 +612,23 @@ public class ConexionBD {
                     ejecutarDdlSeguro(stmt, "ALTER TABLE MOVIMIENTO_STOCK ALTER COLUMN cantidad_agregada DECIMAL(12,4)");
                 }
 
-                // Índices de rendimiento para reportes por fecha, cuentas corrientes e historiales
+                // Índices de rendimiento para reportes por fecha, cuentas corrientes, caja y pagos mixtos
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_venta_fecha ON VENTA(fecha_hora)");
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_venta_cliente_estado ON VENTA(id_cliente, estado_pago)");
+                ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_venta_turno_estado ON VENTA(id_turno, estado_pago)");
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_detalle_venta_id ON DETALLE_VENTA(id_venta)");
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_detalle_producto ON DETALLE_VENTA(codigo_barras)");
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_pago_deuda_cliente ON PAGO_DEUDA(id_cliente, fecha_hora)");
+                ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_pago_deuda_turno ON PAGO_DEUDA(id_turno)");
                 ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_mov_stock_prod ON MOVIMIENTO_STOCK(codigo_barras, fecha_hora)");
+                ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_pago_venta_id ON PAGO_VENTA(id_venta)");
+                ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_caja_turno_estado ON CAJA_TURNO(estado)");
+                ejecutarDdlSeguro(stmt, "CREATE INDEX IF NOT EXISTS idx_mov_caja_turno ON MOVIMIENTO_CAJA(id_turno)");
             }
+
+            sembrarUsuarioAdminInicial(conn);
+            sembrarPromocionesIniciales(conn);
+            cargarRutaBackupExternoDesdeBD(conn);
 
             // Generar respaldo diario consistente al iniciar la jornada
             realizarBackupAutomatico();
@@ -427,6 +678,7 @@ public class ConexionBD {
                     StandardCopyOption.REPLACE_EXISTING);
 
             rotarBackupsAntiguos(carpetaBackups);
+            replicarBackupEnCarpetaExterna(archivoDestino, nombreDia);
             return archivoDestino;
         } catch (Exception ex) {
             LOGGER.warn("Aviso al generar backup automático de SQLite: {}", ex.getMessage());
@@ -436,6 +688,318 @@ public class ConexionBD {
                 // Ignorar limpieza de archivo temporal fallido
             }
             return null;
+        }
+    }
+
+    private static final DateTimeFormatter FMT_PRE_RESTORE = DateTimeFormatter.ofPattern("yyyy-MM-dd_HHmmss");
+
+    /**
+     * Valida estrictamente que un archivo candidato sea un backup SQLite íntegro
+     * y estructuralmente compatible con el esquema de Sistema POS de Almacén:
+     * 1) Firma mágica de SQLite 3 (16 bytes).
+     * 2) {@code PRAGMA integrity_check} == {@code ok}.
+     * 3) Presencia de todas las tablas núcleo y sus columnas obligatorias.
+     *
+     * @return {@code "OK"} si es compatible, o {@code "ERROR: ..."} describiendo el motivo del rechazo.
+     */
+    public static synchronized String validarArchivoBackupCompatible(File archivoBackup) {
+        if (!"SQLITE".equals(motorActivo)) {
+            return "ERROR: La restauración de archivos .db solo está disponible cuando el motor activo es SQLITE.";
+        }
+        if (archivoBackup == null || !archivoBackup.exists() || !archivoBackup.isFile()) {
+            return "ERROR: El archivo de backup seleccionado no existe.";
+        }
+        long tamanio = archivoBackup.length();
+        if (tamanio < 100L) {
+            return "ERROR: El archivo seleccionado está vacío o no es una base de datos SQLite válida.";
+        }
+        if (tamanio > 512L * 1024L * 1024L) {
+            return "ERROR: El archivo excede el tamaño máximo permitido para restauración (512 MB).";
+        }
+
+        File archivoActual = new File(rutaCarpetaDatos, "almacen_local.db");
+        try {
+            if (archivoActual.exists()
+                    && archivoBackup.getCanonicalFile().equals(archivoActual.getCanonicalFile())) {
+                return "ERROR: El archivo seleccionado es la base de datos actualmente en uso.";
+            }
+        } catch (Exception exIgnorado) {
+            // Continuar validación
+        }
+
+        // 1. Verificar firma mágica "SQLite format 3\0" en los primeros 16 bytes
+        byte[] header = new byte[16];
+        try (FileInputStream fis = new FileInputStream(archivoBackup)) {
+            int leidos = fis.read(header);
+            String firma = new String(header, 0, Math.max(0, leidos), StandardCharsets.US_ASCII);
+            if (leidos < 16 || !"SQLite format 3\0".equals(firma)) {
+                return "ERROR: El archivo no tiene formato SQLite válido (solo se admiten backups .db del sistema).";
+            }
+        } catch (Exception ex) {
+            return "ERROR: No se pudo leer el archivo seleccionado: " + ex.getMessage();
+        }
+
+        // 2. Abrir conexión temporal en modo solo lectura y verificar integridad + estructura de tablas/columnas
+        Properties props = new Properties();
+        props.setProperty("open_mode", "1"); // SQLITE_OPEN_READONLY
+        String urlTemporal = "jdbc:sqlite:" + archivoBackup.getAbsolutePath();
+        try {
+            Class.forName("org.sqlite.JDBC");
+            try (Connection connTemp = DriverManager.getConnection(urlTemporal, props);
+                 Statement st = connTemp.createStatement()) {
+
+                // Integridad física del archivo SQLite
+                try (ResultSet rsInt = st.executeQuery("PRAGMA integrity_check;")) {
+                    if (!rsInt.next() || !"ok".equalsIgnoreCase(rsInt.getString(1))) {
+                        return "ERROR: El archivo de backup está dañado (falló PRAGMA integrity_check).";
+                    }
+                }
+
+                // Tablas presentes en el backup
+                Set<String> tablasEncontradas = new HashSet<>();
+                try (ResultSet rsTab = st.executeQuery(
+                        "SELECT UPPER(name) FROM sqlite_master WHERE type = 'table'")) {
+                    while (rsTab.next()) {
+                        tablasEncontradas.add(rsTab.getString(1));
+                    }
+                }
+
+                Map<String, List<String>> esquemaObligatorio = construirEsquemaMinimoObligatorio();
+                for (Map.Entry<String, List<String>> req : esquemaObligatorio.entrySet()) {
+                    String tablaReq = req.getKey();
+                    if (!tablasEncontradas.contains(tablaReq)) {
+                        return "ERROR: El backup no es compatible con este sistema (falta la tabla obligatoria '"
+                                + tablaReq + "').";
+                    }
+                    Set<String> columnasTabla = new HashSet<>();
+                    try (ResultSet rsCols = st.executeQuery("PRAGMA table_info(" + tablaReq + ");")) {
+                        while (rsCols.next()) {
+                            String col = rsCols.getString("name");
+                            if (col != null) {
+                                columnasTabla.add(col.trim().toLowerCase());
+                            }
+                        }
+                    }
+                    for (String colReq : req.getValue()) {
+                        if (!columnasTabla.contains(colReq)) {
+                            return "ERROR: El backup no es compatible con este sistema (falta la columna '"
+                                    + tablaReq + "." + colReq + "').";
+                        }
+                    }
+                }
+            }
+            return "OK";
+        } catch (Exception ex) {
+            return "ERROR: El archivo no pudo validarse como backup SQLite compatible: " + ex.getMessage();
+        }
+    }
+
+    /**
+     * Restaura un backup SQLite previamente validado:
+     * 1) Valida firma, integridad y esquema compatible.
+     * 2) Genera un respaldo de seguridad automático de la BD actual antes de reemplazarla.
+     * 3) Cierra la conexión, limpia los archivos {@code -wal}/{@code -shm}, sustituye atómicamente
+     *    {@code almacen_local.db} y re-ejecuta {@link #inicializarBaseDeDatos()} para aplicar migraciones.
+     * 4) Si ocurre cualquier fallo, revierte automáticamente al respaldo preventivo.
+     */
+    public static synchronized String restaurarBackupDesdeArchivo(File archivoBackup) {
+        String validacion = validarArchivoBackupCompatible(archivoBackup);
+        if (!"OK".equals(validacion)) {
+            return validacion;
+        }
+
+        File carpetaDatos = new File(rutaCarpetaDatos);
+        File archivoDestino = new File(carpetaDatos, "almacen_local.db");
+        File carpetaBackups = new File(carpetaDatos, "backups");
+        if (!carpetaBackups.exists()) {
+            carpetaBackups.mkdirs();
+        }
+
+        // 1. Crear respaldo preventivo con timestamp antes de tocar nada
+        File respaldoPreventivo = new File(carpetaBackups,
+                "almacen_pre_restore_" + LocalDateTime.now().format(FMT_PRE_RESTORE) + ".db");
+        if (archivoDestino.exists()) {
+            try {
+                Connection conn = obtenerConexion();
+                String rutaEscapada = respaldoPreventivo.getAbsolutePath().replace("'", "''");
+                try (Statement st = conn.createStatement()) {
+                    st.execute("VACUUM INTO '" + rutaEscapada + "'");
+                }
+            } catch (Exception exPrev) {
+                LOGGER.error("No se pudo generar el respaldo preventivo antes de restaurar", exPrev);
+                return "ERROR: No se pudo crear el respaldo preventivo de seguridad antes de restaurar: "
+                        + exPrev.getMessage();
+            }
+        }
+
+        // 2. Cerrar la conexión actual (sin volver a pisar el backup diario) y limpiar archivos WAL/SHM
+        cerrarConexionSinBackup();
+        File archivoWal = new File(carpetaDatos, "almacen_local.db-wal");
+        File archivoShm = new File(carpetaDatos, "almacen_local.db-shm");
+        File archivoTempRestore = new File(carpetaDatos, "almacen_local.db.restore.tmp");
+
+        try {
+            Files.deleteIfExists(archivoWal.toPath());
+            Files.deleteIfExists(archivoShm.toPath());
+            Files.copy(archivoBackup.toPath(), archivoTempRestore.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(archivoTempRestore.toPath(), archivoDestino.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+            // 3. Reabrir conexión y aplicar migraciones no destructivas si el backup era de una versión anterior
+            inicializarBaseDeDatos();
+            LOGGER.info("Backup restaurado correctamente desde {}", archivoBackup.getAbsolutePath());
+            return "OK: Backup restaurado con éxito.\nRespaldo preventivo guardado en:\n"
+                    + respaldoPreventivo.getAbsolutePath();
+        } catch (Exception exRestore) {
+            LOGGER.error("Fallo al restaurar backup, revirtiendo a respaldo preventivo", exRestore);
+            try {
+                cerrarConexionSinBackup();
+                Files.deleteIfExists(archivoTempRestore.toPath());
+                Files.deleteIfExists(archivoWal.toPath());
+                Files.deleteIfExists(archivoShm.toPath());
+                if (respaldoPreventivo.exists()) {
+                    Files.copy(respaldoPreventivo.toPath(), archivoDestino.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                inicializarBaseDeDatos();
+            } catch (Exception exRollback) {
+                LOGGER.error("Error crítico al revertir restauración fallida", exRollback);
+            }
+            return "ERROR: No se pudo restaurar el backup (se mantuvo intacta la base anterior): "
+                    + exRestore.getMessage();
+        }
+    }
+
+    private static Map<String, List<String>> construirEsquemaMinimoObligatorio() {
+        Map<String, List<String>> req = new HashMap<>();
+        req.put("PRODUCTO", Arrays.asList("codigo_barras", "nombre", "categoria", "precio_unitario", "stock_actual"));
+        req.put("CLIENTE_DEUDOR", Arrays.asList("id_cliente", "nombre_completo"));
+        req.put("VENTA", Arrays.asList("id_venta", "fecha_hora", "monto_total", "metodo_pago"));
+        req.put("DETALLE_VENTA", Arrays.asList("id_detalle", "id_venta", "codigo_barras", "cantidad", "subtotal"));
+        req.put("PAGO_DEUDA", Arrays.asList("id_pago", "id_cliente", "monto_entregado"));
+        req.put("IMPUTACION_PAGO_TICKET", Arrays.asList("id_pago", "id_venta", "monto_aplicado"));
+        req.put("MOVIMIENTO_STOCK", Arrays.asList("codigo_barras", "cantidad_agregada"));
+        return req;
+    }
+
+    private static void cerrarConexionSinBackup() {
+        try {
+            if (conexionUnica != null && !conexionUnica.isClosed()) {
+                if ("SQLITE".equals(motorActivo)) {
+                    try (Statement stWal = conexionUnica.createStatement()) {
+                        stWal.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+                    } catch (SQLException exIgnorado) {
+                        // Continuar cierre
+                    }
+                }
+                conexionUnica.close();
+            }
+            conexionUnica = null;
+        } catch (SQLException ex) {
+            LOGGER.warn("Aviso al cerrar conexión previa a restauración: {}", ex.getMessage());
+            conexionUnica = null;
+        }
+    }
+
+    private static void replicarBackupEnCarpetaExterna(File archivoLocal, String nombreDia) {
+        if (rutaBackupExterno == null || rutaBackupExterno.isEmpty() || archivoLocal == null || !archivoLocal.exists()) {
+            return;
+        }
+        try {
+            File dirExterno = new File(rutaBackupExterno);
+            if (!dirExterno.exists() && !dirExterno.mkdirs()) {
+                LOGGER.warn("No se pudo acceder a la carpeta de backup externo: {}", rutaBackupExterno);
+                return;
+            }
+            File destinoExt = new File(dirExterno, nombreDia);
+            File tempExt = new File(dirExterno, nombreDia + ".tmp");
+            Files.copy(archivoLocal.toPath(), tempExt.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(tempExt.toPath(), destinoExt.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            rotarBackupsAntiguos(dirExterno);
+            LOGGER.info("Backup externo replicado en {}", destinoExt.getAbsolutePath());
+        } catch (Exception ex) {
+            LOGGER.warn("Aviso al replicar backup en carpeta externa '{}': {}", rutaBackupExterno, ex.getMessage());
+        }
+    }
+
+    private static void sembrarUsuarioAdminInicial(Connection conn) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM USUARIO")) {
+            if (rs.next() && rs.getInt(1) > 0) {
+                return;
+            }
+        } catch (SQLException ex) {
+            LOGGER.warn("No se pudo consultar tabla USUARIO: {}", ex.getMessage());
+            return;
+        }
+
+        String salt = PasswordUtil.generarSaltBase64();
+        String hash = PasswordUtil.hashearPassword("admin123".toCharArray(), salt);
+        String sql = "INSERT INTO USUARIO (username, nombre_completo, rol, password_hash, password_salt, "
+                   + "activo, debe_cambiar_clave, creado_en) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, "admin");
+            ps.setString(2, "Administrador");
+            ps.setString(3, "ADMIN");
+            ps.setString(4, hash);
+            ps.setString(5, salt);
+            ps.setBoolean(6, true);
+            ps.setBoolean(7, true);
+            ps.setTimestamp(8, new Timestamp(System.currentTimeMillis()));
+            ps.executeUpdate();
+            LOGGER.info("Usuario administrador inicial 'admin' creado correctamente.");
+        } catch (SQLException ex) {
+            LOGGER.warn("No se pudo crear el usuario administrador inicial: {}", ex.getMessage());
+        }
+    }
+
+    private static void sembrarPromocionesIniciales(Connection conn) {
+        try (PreparedStatement psCheck = conn.prepareStatement(
+                "SELECT valor FROM CONFIGURACION_NEGOCIO WHERE clave = 'promos_inicializadas'");
+             ResultSet rs = psCheck.executeQuery()) {
+            if (rs.next()) {
+                return;
+            }
+        } catch (SQLException ex) {
+            return;
+        }
+
+        try (Statement stCount = conn.createStatement();
+             ResultSet rsCount = stCount.executeQuery("SELECT COUNT(*) FROM PROMOCION_CATEGORIA")) {
+            int existentes = rsCount.next() ? rsCount.getInt(1) : 0;
+            if (existentes == 0) {
+                String sqlIns = "INSERT INTO PROMOCION_CATEGORIA (categoria, cantidad_minima, porcentaje_descuento, activa) "
+                              + "VALUES (?, ?, ?, ?)";
+                try (PreparedStatement psIns = conn.prepareStatement(sqlIns)) {
+                    psIns.setString(1, "Higiene");
+                    psIns.setInt(2, 4);
+                    psIns.setDouble(3, 8.00);
+                    psIns.setBoolean(4, true);
+                    psIns.executeUpdate();
+
+                    psIns.setString(1, "Galletitas");
+                    psIns.setInt(2, 3);
+                    psIns.setDouble(3, 8.00);
+                    psIns.setBoolean(4, true);
+                    psIns.executeUpdate();
+                }
+            }
+            try (PreparedStatement psFlag = conn.prepareStatement(
+                    "INSERT INTO CONFIGURACION_NEGOCIO (clave, valor) VALUES ('promos_inicializadas', 'true')")) {
+                psFlag.executeUpdate();
+            }
+        } catch (SQLException ex) {
+            LOGGER.warn("Aviso al sembrar promociones iniciales: {}", ex.getMessage());
+        }
+    }
+
+    private static void cargarRutaBackupExternoDesdeBD(Connection conn) {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT valor FROM CONFIGURACION_NEGOCIO WHERE clave = 'ruta_backup_externo'");
+             ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+                rutaBackupExterno = rs.getString("valor") != null ? rs.getString("valor").trim() : "";
+            }
+        } catch (SQLException exIgnorado) {
+            // Si aún no está configurada, mantener vacío
         }
     }
 

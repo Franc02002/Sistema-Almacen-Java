@@ -94,6 +94,13 @@
             <version>1.2.13</version>
         </dependency>
 
+        <!-- Look and Feel moderno FlatLaf para interfaz Swing -->
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.5.4</version>
+        </dependency>
+
         <!-- Framework de pruebas automatizadas JUnit 5 (solo alcance test, no entra al JAR final) -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
